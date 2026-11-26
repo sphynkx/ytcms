@@ -12,6 +12,14 @@ def _load_dotenv() -> None:
 _load_dotenv()
 
 
+def _resolve_path(p: str) -> str:
+    """Relative paths are relative to the service directory (not to the CWD)."""
+    p = (p or "").strip()
+    if not p or os.path.isabs(p):
+        return p
+    return str(Path(__file__).resolve().parent / p)
+
+
 def _parse_bool(val: str, default: bool) -> bool:
     if val is None:
         return default
@@ -104,6 +112,35 @@ class Settings:
         self.redis_queue_key = os.getenv("YTCMS_REDIS_QUEUE_KEY", "ytcms:queue:tasks")
         self.redis_job_prefix = os.getenv("YTCMS_REDIS_JOB_PREFIX", "ytcms:job:")
         self.redis_pub_channel = os.getenv("YTCMS_REDIS_PUB_CHANNEL", "ytcms:notifications")
+
+        # === Speaker diarization (optional; colouring of captions by speaker) ===
+        # Master switch. When false the service behaves exactly as before and
+        # ignores the "diarize" job option (label-only jobs are rejected).
+        self.diarize_enabled = _parse_bool(os.getenv("YTCMS_DIARIZE_ENABLED", "false"), False)
+        # Only "sherpa" (sherpa-onnx: pyannote segmentation + speaker embeddings, CPU, no torch).
+        self.diarize_backend = os.getenv("YTCMS_DIARIZE_BACKEND", "sherpa").strip().lower()
+        # Model paths; relative ones are resolved against the service directory.
+        self.diarize_seg_model = _resolve_path(os.getenv(
+            "YTCMS_DIARIZE_SEG_MODEL",
+            "models/diarization/sherpa-onnx-pyannote-segmentation-3-0/model.int8.onnx"))
+        self.diarize_emb_model = _resolve_path(os.getenv(
+            "YTCMS_DIARIZE_EMB_MODEL",
+            "models/diarization/nemo_en_titanet_small.onnx"))
+        # Clustering threshold: higher -> fewer speakers. Depends on the embedding model!
+        # Calibrate with install/diarize_probe.py on a video with a known number of speakers.
+        self.diarize_threshold = float(os.getenv("YTCMS_DIARIZE_THRESHOLD", "0.7"))
+        self.diarize_num_threads = max(1, int(os.getenv("YTCMS_DIARIZE_NUM_THREADS", "2")))
+        self.diarize_min_duration_on = float(os.getenv("YTCMS_DIARIZE_MIN_DURATION_ON", "0.3"))
+        self.diarize_min_duration_off = float(os.getenv("YTCMS_DIARIZE_MIN_DURATION_OFF", "0.5"))
+        # Post-processing of the labels (see utils/diarize_ut.py)
+        self.diarize_max_speakers = max(2, int(os.getenv("YTCMS_DIARIZE_MAX_SPEAKERS", "8")))
+        self.diarize_min_speaker_sec = float(os.getenv("YTCMS_DIARIZE_MIN_SPEAKER_SEC", "3.0"))
+        self.diarize_nearest_sec = float(os.getenv("YTCMS_DIARIZE_NEAREST_SEC", "1.5"))
+        # CSS class prefix in the VTT: <c.spk1>..</c>. Must match the player CSS.
+        self.diarize_class_prefix = os.getenv("YTCMS_DIARIZE_CLASS_PREFIX", "spk").strip() or "spk"
+        # Refuse to diarize audio longer than this (0 = no limit). The whole
+        # track is held in memory as float32 (~230 MB per hour of audio).
+        self.diarize_max_audio_sec = float(os.getenv("YTCMS_DIARIZE_MAX_AUDIO_SEC", "0"))
 
 
 @lru_cache()

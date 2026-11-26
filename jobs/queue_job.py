@@ -1,14 +1,18 @@
 import os
+import json
 import time
 import logging
 import threading
 import asyncio
 import tempfile
 import subprocess
+from typing import Any, Dict, List, Optional
 
 from config import get_settings
 from jobs.storage import storage
 from provider.faster_whisper_prv import get_provider
+from provider.diarization_prv import get_diarizer, diarization_available
+from utils.diarize_ut import label_vtt_text, Turn
 
 from utils.ytstorage_client import download_to_file, mkdirs, upload_bytes
 
@@ -25,9 +29,21 @@ def _norm_rel(p: str) -> str:
     return (p or "").replace("\\", "/").strip().lstrip("/")
 
 
+def _load_options(raw: Any) -> Dict[str, Any]:
+    """Job options were validated and stored as JSON by the gRPC layer (server/service_impl_srvr.py)."""
+    if not raw:
+        return {}
+    try:
+        obj = json.loads(raw) if isinstance(raw, (str, bytes)) else dict(raw)
+        return obj if isinstance(obj, dict) else {}
+    except Exception:
+        logger.warning("Job options are not valid JSON, ignored")
+        return {}
+
+
 def _ffmpeg_extract_audio(src_video_abs: str, dst_wav_abs: str) -> None:
     """
-    Extract mono 16kHz wav for whisper.
+    Extract mono 16kHz 16-bit wav for whisper (and for diarization: it needs exactly this format).
     You can later tune via SubmitJobRequest.options.
     """
     cmd = [
@@ -54,6 +70,8 @@ class JobQueue:
         logger.info("Initializing Provider (loading model into shared memory)...")
         get_provider(settings.model, settings.device, settings.compute_type)
         logger.info("Provider initialized.")
+        ok, why = diarization_available()
+        logger.info(f"Diarization: {'available' if ok else 'not available'} ({why})")
 
     async def start_workers(self):
         await self.init()
@@ -89,6 +107,37 @@ class JobQueue:
                 logger.error(f"Worker-{worker_id} loop error: {e}")
                 time.sleep(1)
 
+    # ------------------------------------------------------------------
+    # diarization helper
+    # ------------------------------------------------------------------
+    def _run_diarization(self, job_id: str, audio_abs: str, opts: Dict[str, Any], lo: int, hi: int) -> List[Turn]:
+        """Blocking. Maps the diarizer progress (0..1) onto job percent lo..hi."""
+        last = {"pct": -1}
+
+        def cb(frac: float) -> None:
+            pct = int(lo + (hi - lo) * max(0.0, min(1.0, frac)))
+            if pct != last["pct"]:
+                last["pct"] = pct
+                storage.update_status(job_id, percent=pct)
+
+        return get_diarizer().diarize(
+            audio_abs,
+            num_speakers=opts.get("num_speakers"),
+            threshold=opts.get("threshold"),
+            progress_cb=cb,
+        )
+
+    def _label(self, vtt_text: str, turns: List[Turn]):
+        return label_vtt_text(
+            vtt_text,
+            turns,
+            prefix=settings.diarize_class_prefix,
+            min_speaker_sec=settings.diarize_min_speaker_sec,
+            max_speakers=settings.diarize_max_speakers,
+            nearest_sec=settings.diarize_nearest_sec,
+        )
+
+    # ------------------------------------------------------------------
     async def _process_job(self, job_id, provider):
         job_info = storage.get_job_info(job_id)
         if not job_info:
@@ -112,13 +161,20 @@ class JobQueue:
         vtt_rel_path = _norm_rel(job_info.get("vtt_rel_path") or "")
         meta_rel_path = _norm_rel(job_info.get("meta_rel_path") or "")
 
-        logger.info(f"Processing job_id={job_id} video_id={video_id} task={task} lang={lang_req} src={src_rel_path}")
+        opts = _load_options(job_info.get("options"))
+        mode = opts.get("diarize_mode") or "transcribe"
+        label_only = mode == "label"
+        want_diarize = bool(opts.get("diarize")) or label_only
+
+        logger.info(f"Processing job_id={job_id} video_id={video_id} mode={mode} task={task} lang={lang_req} "
+                    f"diarize={want_diarize} src={src_rel_path}")
 
         storage.update_status(job_id, status="PROCESSING", percent=0)
 
         tmpdir = tempfile.mkdtemp(prefix="ytcms_")
         src_video_abs = os.path.join(tmpdir, "source.video")
         audio_abs = os.path.join(tmpdir, "audio.wav")
+        old_vtt_abs = os.path.join(tmpdir, "existing.vtt")
 
         try:
             # 1) download
@@ -135,48 +191,104 @@ class JobQueue:
 
             start_time = time.time()
 
-            def progress_callback(p_float: float):
-                pct = int(p_float * 100)
-                if pct > 100:
-                    pct = 100
-                storage.update_status(job_id, percent=pct)
+            dz_ok, dz_why = diarization_available() if want_diarize else (False, "not requested")
+            dz_info: Dict[str, Any] = {"requested": want_diarize, "diarized": False, "speakers": 0, "error": ""}
+            meta: Dict[str, Any] = {}
 
-            segs, meta = await provider.transcribe(
-                video_path=audio_abs,
-                lang=lang_req,
-                task=task,
-                progress_cb=progress_callback,
-            )
+            if label_only:
+                # ---- label mode: no Whisper, only speaker tags for an existing VTT ----
+                if not dz_ok:
+                    raise RuntimeError(f"diarization is not available: {dz_why}")
 
-            # 3) build VTT
-            vtt_lines = ["WEBVTT\n"]
-            for s in segs:
-                start_s = self._format_timestamp(float(s["start"]))
-                end_s = self._format_timestamp(float(s["end"]))
-                text = (s.get("text") or "").strip()
-                vtt_lines.append(f"{start_s} --> {end_s}\n{text}\n")
-            vtt_payload = "\n".join(vtt_lines)
-            if not vtt_payload.endswith("\n"):
-                vtt_payload += "\n"
+                storage.update_status(job_id, percent=5)
+
+                label_in = _norm_rel(opts.get("label_vtt_rel_path") or "")
+                download_to_file(
+                    address=out_address,
+                    tls=out_tls,
+                    token=out_token,
+                    rel_path=label_in,
+                    dst_abs=old_vtt_abs,
+                )
+                with open(old_vtt_abs, "rb") as f:
+                    old_vtt = f.read().decode("utf-8-sig", "replace")
+
+                turns = self._run_diarization(job_id, audio_abs, opts, 5, 90)
+                vtt_payload, info = self._label(old_vtt, turns)
+                dz_info.update(diarized=info["speakers"] >= 2, speakers=info["speakers"], **{
+                    "cues": info["cues"], "cues_labelled": info["cues_labelled"], "raw_clusters": info["raw_clusters"]})
+                meta = {"lang": lang_req}
+                storage.update_status(job_id, percent=95)
+
+            else:
+                # ---- normal mode: Whisper (+ optional diarization) ----
+                # Whisper gets the first part of the progress bar if diarization follows.
+                scale = 0.8 if (want_diarize and dz_ok) else 1.0
+
+                def progress_callback(p_float: float):
+                    pct = int(p_float * 100 * scale)
+                    if pct > 100:
+                        pct = 100
+                    storage.update_status(job_id, percent=pct)
+
+                segs, meta = await provider.transcribe(
+                    video_path=audio_abs,
+                    lang=lang_req,
+                    task=task,
+                    progress_cb=progress_callback,
+                )
+
+                # 3) build VTT
+                vtt_lines = ["WEBVTT\n"]
+                for s in segs:
+                    start_s = self._format_timestamp(float(s["start"]))
+                    end_s = self._format_timestamp(float(s["end"]))
+                    text = (s.get("text") or "").strip()
+                    vtt_lines.append(f"{start_s} --> {end_s}\n{text}\n")
+                vtt_payload = "\n".join(vtt_lines)
+                if not vtt_payload.endswith("\n"):
+                    vtt_payload += "\n"
+
+                # 3b) speaker labelling. Transcription took the longest time, so a diarization
+                # problem must never lose it: on any error we keep the plain captions.
+                if want_diarize:
+                    if not dz_ok:
+                        dz_info["error"] = dz_why
+                        logger.warning(f"job_id={job_id}: diarization requested but not available: {dz_why}")
+                    else:
+                        try:
+                            turns = self._run_diarization(job_id, audio_abs, opts, 80, 96)
+                            labelled, info = self._label(vtt_payload, turns)
+                            vtt_payload = labelled
+                            dz_info.update(diarized=info["speakers"] >= 2, speakers=info["speakers"], **{
+                                "cues": info["cues"], "cues_labelled": info["cues_labelled"], "raw_clusters": info["raw_clusters"]})
+                        except Exception as e:
+                            dz_info["error"] = str(e)[:300]
+                            logger.error(f"job_id={job_id}: diarization failed, keeping plain captions: {e}")
 
             duration = time.time() - start_time
 
             # 4) write artifacts to ytstorage (fixed paths)
-            mkdirs(address=out_address, tls=out_tls, token=out_token, rel_dir=out_base_rel_dir, exist_ok=True)
+            mkdirs(address=out_address, tls=out_tls, token=out_token, rel_dir=_norm_rel(os.path.dirname(vtt_rel_path)) or out_base_rel_dir, exist_ok=True)
             upload_bytes(address=out_address, tls=out_tls, token=out_token, rel_path=vtt_rel_path, payload=vtt_payload.encode("utf-8"), overwrite=True)
 
             meta_obj = {
                 "video_id": video_id,
                 "lang": (meta.get("lang") if isinstance(meta, dict) else None) or lang_req,
-                "model": meta.get("model") if isinstance(meta, dict) else settings.model,
-                "device": meta.get("device") if isinstance(meta, dict) else settings.device,
-                "compute_type": meta.get("compute_type") if isinstance(meta, dict) else settings.compute_type,
+                "model": meta.get("model") if isinstance(meta, dict) and meta.get("model") else (None if label_only else settings.model),
+                "device": meta.get("device") if isinstance(meta, dict) and meta.get("device") else (None if label_only else settings.device),
+                "compute_type": meta.get("compute_type") if isinstance(meta, dict) and meta.get("compute_type") else (None if label_only else settings.compute_type),
                 "duration_sec": float(meta.get("duration_sec")) if isinstance(meta, dict) and meta.get("duration_sec") else None,
                 "task": task,
+                "mode": mode,
                 "source": "ytcms",
                 "job_id": job_id,
             }
-            upload_bytes(address=out_address, tls=out_tls, token=out_token, rel_path=meta_rel_path, payload=(__import__("json").dumps(meta_obj)).encode("utf-8"), overwrite=True)
+            if want_diarize:
+                meta_obj["diarization"] = dict(dz_info, backend=settings.diarize_backend,
+                                               class_prefix=settings.diarize_class_prefix,
+                                               threshold=opts.get("threshold") or settings.diarize_threshold)
+            upload_bytes(address=out_address, tls=out_tls, token=out_token, rel_path=meta_rel_path, payload=json.dumps(meta_obj).encode("utf-8"), overwrite=True)
 
             storage.update_status(
                 job_id,
@@ -188,17 +300,21 @@ class JobQueue:
                     "model": meta_obj.get("model") or "",
                     "device": meta_obj.get("device") or "",
                     "compute_type": meta_obj.get("compute_type") or "",
+                    "diarized": "1" if dz_info["diarized"] else "0",
+                    "speakers": dz_info["speakers"],
+                    "diarize_error": dz_info["error"],
                 },
             )
 
-            logger.info(f"Done job_id={job_id} time={duration:.2f}s vtt={vtt_rel_path}")
+            logger.info(f"Done job_id={job_id} time={duration:.2f}s vtt={vtt_rel_path} "
+                        f"diarized={dz_info['diarized']} speakers={dz_info['speakers']}")
 
         except Exception as e:
             logger.error(f"Failed job_id={job_id}: {e}")
             storage.update_status(job_id, status="ERROR", error_msg=str(e))
         finally:
             try:
-                for fn in (audio_abs, src_video_abs):
+                for fn in (audio_abs, src_video_abs, old_vtt_abs):
                     if os.path.exists(fn):
                         os.remove(fn)
             except Exception:

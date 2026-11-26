@@ -5,12 +5,14 @@ import uuid
 from typing import Any, Dict
 
 import grpc
+from google.protobuf.json_format import MessageToDict
 
 from config import get_settings
 from jobs.storage import storage
 from proto import ytcms_pb2, ytcms_pb2_grpc
 
 from utils.ytstorage_client import remove as storage_remove
+from provider.diarization_prv import diarization_available
 
 settings = get_settings()
 logger = logging.getLogger("server")
@@ -30,6 +32,55 @@ def _join_rel(a: str, b: str) -> str:
     if not b2:
         return a2
     return f"{a2}/{b2}"
+
+
+def _has_dotdot(p: str) -> bool:
+    return any(x == ".." for x in (p or "").replace("\\", "/").split("/"))
+
+
+# SubmitJobRequest.options keys understood by the service (everything else is ignored):
+#   diarize            bool   label speakers in the produced captions (transcribe mode)
+#   diarize_mode       str    "transcribe" (default) | "label"
+#                             "label" = do NOT run Whisper: take an existing VTT from the
+#                             storage and only add speaker tags to it (manual edits are kept)
+#   label_vtt_rel_path str    label mode: existing VTT in the output storage (required)
+#   label_out_rel_path str    label mode: where to write the result
+#                             (default: <label_vtt_rel_path without .vtt>.diarized.vtt)
+#   allow_overwrite    bool   label mode: allow label_out_rel_path == label_vtt_rel_path
+#   num_speakers       int    exact number of speakers, if known
+#   threshold          float  clustering threshold override
+def _options_from_request(request: ytcms_pb2.SubmitJobRequest) -> Dict[str, Any]:
+    if not request.HasField("options"):
+        return {}
+    try:
+        raw = MessageToDict(request.options)
+    except Exception:
+        return {}
+
+    out: Dict[str, Any] = {}
+    if "diarize" in raw:
+        out["diarize"] = bool(raw.get("diarize"))
+    if raw.get("diarize_mode"):
+        out["diarize_mode"] = str(raw["diarize_mode"]).strip().lower()
+    for k in ("label_vtt_rel_path", "label_out_rel_path"):
+        if raw.get(k):
+            out[k] = _norm_rel(str(raw[k]))
+    if "allow_overwrite" in raw:
+        out["allow_overwrite"] = bool(raw.get("allow_overwrite"))
+    if raw.get("num_speakers") not in (None, "", 0):
+        n = _parse_int(raw.get("num_speakers"), 0)
+        if n > 0:
+            out["num_speakers"] = n
+    if raw.get("threshold") not in (None, ""):
+        t = _parse_float(raw.get("threshold"), -1.0)
+        if t > 0:
+            out["threshold"] = t
+    return out
+
+
+def _derive_label_out(label_in: str) -> str:
+    stem = label_in[:-4] if label_in.lower().endswith(".vtt") else label_in
+    return f"{stem}.diarized.vtt"
 
 
 def _map_status_to_state(raw: str) -> int:
@@ -122,6 +173,32 @@ class CaptionsServiceImpl(ytcms_pb2_grpc.CaptionsServiceServicer):
             vtt_rel = _join_rel(out_base, "captions.vtt")
             meta_rel = _join_rel(out_base, "captions.meta.json")
 
+            # Optional job options (diarization etc.)
+            opts = _options_from_request(request)
+            mode = opts.get("diarize_mode") or "transcribe"
+            if mode not in ("transcribe", "label"):
+                return ytcms_pb2.JobAck(accepted=False, reused=False, message=f"unknown diarize_mode: {mode}")
+
+            if mode == "label":
+                ok, why = diarization_available()
+                if not ok:
+                    return ytcms_pb2.JobAck(accepted=False, reused=False, message=f"diarization is not available: {why}")
+
+                label_in = opts.get("label_vtt_rel_path") or ""
+                if not label_in:
+                    return ytcms_pb2.JobAck(accepted=False, reused=False, message="label_vtt_rel_path is required for diarize_mode=label")
+                label_out = opts.get("label_out_rel_path") or _derive_label_out(label_in)
+                if _has_dotdot(label_in) or _has_dotdot(label_out):
+                    return ytcms_pb2.JobAck(accepted=False, reused=False, message="'..' is not allowed in paths")
+                if label_out == label_in and not opts.get("allow_overwrite"):
+                    return ytcms_pb2.JobAck(accepted=False, reused=False, message="label_out_rel_path equals label_vtt_rel_path (set allow_overwrite to do it in place)")
+
+                opts["label_out_rel_path"] = label_out
+                opts["diarize"] = True
+                vtt_rel = label_out
+                stem = label_out[:-4] if label_out.lower().endswith(".vtt") else label_out
+                meta_rel = f"{stem}.meta.json"
+
             job_id = uuid.uuid4().hex
 
             storage.create_job_v2(
@@ -144,11 +221,12 @@ class CaptionsServiceImpl(ytcms_pb2_grpc.CaptionsServiceServicer):
                 vtt_rel_path=vtt_rel,
                 meta_rel_path=meta_rel,
                 idempotency_key=idem,
+                options=opts,
             )
 
             logger.info(
                 f"SubmitJob accepted job_id={job_id} video_id={video_id} "
-                f"src={src_rel} out={out_base} lang={lang} task={task}"
+                f"src={src_rel} out={out_base} lang={lang} task={task} options={opts}"
             )
             return ytcms_pb2.JobAck(job_id=job_id, accepted=True, reused=False, message="queued")
 
@@ -206,6 +284,13 @@ class CaptionsServiceImpl(ytcms_pb2_grpc.CaptionsServiceServicer):
         )
         if err:
             res.error.CopyFrom(ytcms_pb2.JobError(code="error", message=err))
+
+        # Extra, non-breaking info for the app: whether speaker tags are present.
+        res.meta.update({
+            "diarized": (job_info.get("diarized") or "0") == "1",
+            "speakers": _parse_int(job_info.get("speakers"), 0),
+            "diarize_error": (job_info.get("diarize_error") or "").strip(),
+        })
         return res
 
     def DeleteCaptions(self, request: ytcms_pb2.DeleteCaptionsRequest, context) -> ytcms_pb2.DeleteCaptionsReply:

@@ -27,6 +27,7 @@ class Storage:
         vtt_rel_path: str,
         meta_rel_path: str,
         idempotency_key: str = "",
+        options: Optional[Dict[str, Any]] = None,
     ) -> None:
         job_data = {
             "job_id": job_id,
@@ -38,6 +39,9 @@ class Storage:
             "created_at": time.time(),
             "error": "",
             "idempotency_key": idempotency_key or "",
+
+            # SubmitJobRequest.options (JSON), see jobs/queue_job.py for the known keys
+            "options": json.dumps(options or {}, ensure_ascii=False),
 
             # source refs
             "src_address": source.get("address", ""),
@@ -61,6 +65,11 @@ class Storage:
             "model": "",
             "device": "",
             "compute_type": "",
+
+            # diarization result (filled by the worker)
+            "diarized": "0",
+            "speakers": "0",
+            "diarize_error": "",
         }
 
         self.r.hset(self._job_key(job_id), mapping=job_data)
@@ -90,7 +99,8 @@ class Storage:
             update_data["error"] = error_msg
 
         if result_meta:
-            for k in ("detected_lang", "duration_sec", "model", "device", "compute_type"):
+            for k in ("detected_lang", "duration_sec", "model", "device", "compute_type",
+                      "diarized", "speakers", "diarize_error"):
                 if k in result_meta and result_meta[k] is not None:
                     update_data[k] = str(result_meta[k])
 

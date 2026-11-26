@@ -99,6 +99,57 @@ docker-compose up -d --build
 docker-compose logs -f
 ```
 
+## Speaker diarization (optional)
+The service can mark who speaks in the captions, so that the player may colour the lines of different speakers differently.
+It runs on CPU (sherpa-onnx + onnxruntime, no torch, no Hugging Face token) and is **off by default**: with `YTCMS_DIARIZE_ENABLED=false` the service works exactly as before.
+
+Enable:
+```bash
+source .venv/bin/activate
+pip install sherpa-onnx                      # or: pip install -r install/requirements.txt
+install/get_diarization_models.sh            # downloads models into models/diarization/
+```
+and in `.env`:
+```conf
+YTCMS_DIARIZE_ENABLED=true
+YTCMS_DIARIZE_THRESHOLD=0.7
+```
+Restart the service. `grpcurl -plaintext 127.0.0.1:9099 ytcms.v1.Info/All` should show label `diarization: 1`.
+
+__Calibration.__ The clustering threshold depends on the speaker-embedding model and on the language. Take a video where you know the number of speakers and run:
+```bash
+python install/diarize_probe.py /path/to/video.webm --thresholds 0.5,0.6,0.7,0.8,0.9
+```
+Pick the threshold that gives the right number of speakers and put it into `YTCMS_DIARIZE_THRESHOLD`. A bit too low is safer than too high (the latter merges different people).
+Speed is roughly 0.1x of the real time on 2 CPU cores.
+
+__Output format.__ Each cue is wrapped into a WebVTT class span, speakers are numbered by the first appearance:
+```
+00:00:01.000 --> 00:00:03.500
+<c.spk1>Hello there.</c>
+
+00:00:03.600 --> 00:00:05.000
+<c.spk2>Hi!</c>
+```
+Captions with a single speaker are left without tags. The class prefix is `YTCMS_DIARIZE_CLASS_PREFIX` (default `spk`).
+
+__Job options__ (`SubmitJobRequest.options`, all optional, unknown keys are ignored):
+
+| key | type | meaning |
+|---|---|---|
+| `diarize` | bool | transcribe as usual, then label speakers. If diarization fails, plain captions are still saved and the reason is returned in `GetResult().meta.diarize_error` |
+| `diarize_mode` | string | `transcribe` (default) or `label` |
+| `label_vtt_rel_path` | string | mode `label`: existing VTT in the output storage. Whisper is **not** run, the text of the cues is never changed - only wrapped into tags. Safe for hand-edited captions |
+| `label_out_rel_path` | string | mode `label`: where to write the result (default `<label_vtt_rel_path without .vtt>.diarized.vtt`; the metadata goes to `<same>.meta.json`) |
+| `allow_overwrite` | bool | mode `label`: allow `label_out_rel_path` == `label_vtt_rel_path` |
+| `num_speakers` | int | exact number of speakers, if known |
+| `threshold` | float | clustering threshold for this job |
+
+`GetResult().meta` contains `diarized` (bool), `speakers` (int) and `diarize_error` (string). In mode `label` `vtt_rel_path` of the result points to the output file.
+Mode `label` is rejected at submit time when diarization is not available. Labelling is idempotent: already tagged captions are re-labelled, not double-wrapped.
+
+Test client: `python install/sample_client.py --help`.
+
 ## Test
 Health check/show methods via reflections:
 ```bash
