@@ -42,6 +42,7 @@ def main() -> None:
     ap.add_argument("--label-vtt", help="rel path of an existing VTT: only label speakers in it (no Whisper)")
     ap.add_argument("--label-out", help="where to write the labelled VTT (default <label-vtt>.diarized.vtt)")
     ap.add_argument("--allow-overwrite", action="store_true")
+    ap.add_argument("--backup", help="rel path for a one-time backup of the VTT before in-place labelling")
     ap.add_argument("--num-speakers", type=int)
     ap.add_argument("--threshold", type=float)
     ap.add_argument("--wait", type=float, default=2.0)
@@ -65,6 +66,8 @@ def main() -> None:
             opts["label_out_rel_path"] = args.label_out
         if args.allow_overwrite:
             opts["allow_overwrite"] = True
+        if args.backup:
+            opts["backup_rel_path"] = args.backup
     if args.num_speakers:
         opts["num_speakers"] = args.num_speakers
     if args.threshold:

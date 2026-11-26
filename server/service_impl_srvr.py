@@ -62,7 +62,7 @@ def _options_from_request(request: ytcms_pb2.SubmitJobRequest) -> Dict[str, Any]
         out["diarize"] = bool(raw.get("diarize"))
     if raw.get("diarize_mode"):
         out["diarize_mode"] = str(raw["diarize_mode"]).strip().lower()
-    for k in ("label_vtt_rel_path", "label_out_rel_path"):
+    for k in ("label_vtt_rel_path", "label_out_rel_path", "backup_rel_path"):
         if raw.get(k):
             out[k] = _norm_rel(str(raw[k]))
     if "allow_overwrite" in raw:
@@ -188,7 +188,7 @@ class CaptionsServiceImpl(ytcms_pb2_grpc.CaptionsServiceServicer):
                 if not label_in:
                     return ytcms_pb2.JobAck(accepted=False, reused=False, message="label_vtt_rel_path is required for diarize_mode=label")
                 label_out = opts.get("label_out_rel_path") or _derive_label_out(label_in)
-                if _has_dotdot(label_in) or _has_dotdot(label_out):
+                if _has_dotdot(label_in) or _has_dotdot(label_out) or _has_dotdot(opts.get("backup_rel_path") or ""):
                     return ytcms_pb2.JobAck(accepted=False, reused=False, message="'..' is not allowed in paths")
                 if label_out == label_in and not opts.get("allow_overwrite"):
                     return ytcms_pb2.JobAck(accepted=False, reused=False, message="label_out_rel_path equals label_vtt_rel_path (set allow_overwrite to do it in place)")
@@ -197,7 +197,8 @@ class CaptionsServiceImpl(ytcms_pb2_grpc.CaptionsServiceServicer):
                 opts["diarize"] = True
                 vtt_rel = label_out
                 stem = label_out[:-4] if label_out.lower().endswith(".vtt") else label_out
-                meta_rel = f"{stem}.meta.json"
+                # in-place labelling must not clobber the Whisper meta (model, language) of the same captions
+                meta_rel = f"{stem}.diarization.json" if label_out == label_in else f"{stem}.meta.json"
 
             job_id = uuid.uuid4().hex
 

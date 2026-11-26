@@ -192,10 +192,12 @@ def normalize_speakers(
     durations: Sequence[float],
     min_speaker_sec: float = 3.0,
     max_speakers: int = 8,
+    min_speaker_ratio: float = 0.0,
 ) -> List[Optional[int]]:
     """
     - drop speakers whose total speaking time (sum of their cue durations)
-      is below `min_speaker_sec` (usually clustering noise);
+      is below `min_speaker_sec` or below `min_speaker_ratio` of all speech
+      (usually clustering noise: one person split into several "speakers" by intonation);
     - keep at most `max_speakers` of the most talkative ones;
     - cues left without a speaker inherit the previous cue's speaker
       (or the next one at the very beginning);
@@ -208,7 +210,9 @@ def normalize_speakers(
         if spk is not None:
             total[spk] = total.get(spk, 0.0) + max(0.0, dur)
 
-    keep = [s for s, t in total.items() if t >= min_speaker_sec]
+    all_sec = sum(total.values())
+    need = max(float(min_speaker_sec), float(min_speaker_ratio) * all_sec)
+    keep = [s for s, t in total.items() if t >= need]
     keep.sort(key=lambda s: -total[s])
     keep = set(keep[: max(1, int(max_speakers))])
 
@@ -254,6 +258,7 @@ def label_vtt_text(
     min_speaker_sec: float = 3.0,
     max_speakers: int = 8,
     nearest_sec: float = 1.5,
+    min_speaker_ratio: float = 0.0,
 ) -> Tuple[str, Dict[str, object]]:
     """
     Label every cue of `vtt_text` with the speaker taken from `turns`.
@@ -272,6 +277,7 @@ def label_vtt_text(
         [b.end - b.start for b in cues],
         min_speaker_sec=min_speaker_sec,
         max_speakers=max_speakers,
+        min_speaker_ratio=min_speaker_ratio,
     )
 
     n_spk = len({x for x in labels if x is not None})

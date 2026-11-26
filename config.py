@@ -135,6 +135,7 @@ class Settings:
         # Post-processing of the labels (see utils/diarize_ut.py)
         self.diarize_max_speakers = max(2, int(os.getenv("YTCMS_DIARIZE_MAX_SPEAKERS", "8")))
         self.diarize_min_speaker_sec = float(os.getenv("YTCMS_DIARIZE_MIN_SPEAKER_SEC", "3.0"))
+        self.diarize_min_speaker_ratio = float(os.getenv("YTCMS_DIARIZE_MIN_SPEAKER_RATIO", "0.05"))
         self.diarize_nearest_sec = float(os.getenv("YTCMS_DIARIZE_NEAREST_SEC", "1.5"))
         # CSS class prefix in the VTT: <c.spk1>..</c>. Must match the player CSS.
         self.diarize_class_prefix = os.getenv("YTCMS_DIARIZE_CLASS_PREFIX", "spk").strip() or "spk"

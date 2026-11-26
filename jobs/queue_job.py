@@ -133,6 +133,7 @@ class JobQueue:
             turns,
             prefix=settings.diarize_class_prefix,
             min_speaker_sec=settings.diarize_min_speaker_sec,
+            min_speaker_ratio=settings.diarize_min_speaker_ratio,
             max_speakers=settings.diarize_max_speakers,
             nearest_sec=settings.diarize_nearest_sec,
         )
@@ -211,7 +212,23 @@ class JobQueue:
                     dst_abs=old_vtt_abs,
                 )
                 with open(old_vtt_abs, "rb") as f:
-                    old_vtt = f.read().decode("utf-8-sig", "replace")
+                    old_raw = f.read()
+                old_vtt = old_raw.decode("utf-8-sig", "replace")
+
+                # In-place labelling: keep the very first version of the file as a backup
+                # (an existing backup is never overwritten).
+                backup_rel = _norm_rel(opts.get("backup_rel_path") or "")
+                if backup_rel and backup_rel != label_in:
+                    try:
+                        download_to_file(
+                            address=out_address, tls=out_tls, token=out_token,
+                            rel_path=backup_rel, dst_abs=os.path.join(tmpdir, "backup.probe"),
+                        )
+                        logger.info(f"job_id={job_id}: backup {backup_rel} already exists, kept")
+                    except Exception:
+                        upload_bytes(address=out_address, tls=out_tls, token=out_token,
+                                     rel_path=backup_rel, payload=old_raw, overwrite=False)
+                        logger.info(f"job_id={job_id}: backup written to {backup_rel}")
 
                 turns = self._run_diarization(job_id, audio_abs, opts, 5, 90)
                 vtt_payload, info = self._label(old_vtt, turns)

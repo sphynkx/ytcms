@@ -142,6 +142,7 @@ __Job options__ (`SubmitJobRequest.options`, all optional, unknown keys are igno
 | `label_vtt_rel_path` | string | mode `label`: existing VTT in the output storage. Whisper is **not** run, the text of the cues is never changed - only wrapped into tags. Safe for hand-edited captions |
 | `label_out_rel_path` | string | mode `label`: where to write the result (default `<label_vtt_rel_path without .vtt>.diarized.vtt`; the metadata goes to `<same>.meta.json`) |
 | `allow_overwrite` | bool | mode `label`: allow `label_out_rel_path` == `label_vtt_rel_path` |
+| `backup_rel_path` | string | mode `label`, in-place only: the first version of the VTT is saved here once (an existing backup is never overwritten); the meta is then written to `<name>.diarization.json` so that the Whisper meta stays intact |
 | `num_speakers` | int | exact number of speakers, if known |
 | `threshold` | float | clustering threshold for this job |
 
@@ -164,3 +165,10 @@ source .venv/bin/activate
 python -m client.sample_client --host 127.0.0.1 --port 9099 --token CHANGE_ME --video ./test.webm --video-id testvid1 --lang auto --task transcribe
 ```
 You may see transcribe progress and finally output WebVTT content.
+
+### Tuning for a language / recording type
+
+If one person is split into several "speakers" (intonation changes) raise `YTCMS_DIARIZE_THRESHOLD` (larger = fewer speakers),
+raise `YTCMS_DIARIZE_MIN_SPEAKER_RATIO` (speakers who talk less than this share of all speech are merged into the neighbouring
+speaker) or pass the exact number of speakers in the job (`num_speakers`) - the most reliable way when it is known.
+Use `install/diarize_probe.py` to compare thresholds and embedding models on a real recording.

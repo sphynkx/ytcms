@@ -3,6 +3,7 @@ import time
 import socket
 
 from proto import info_pb2, info_pb2_grpc
+from config import get_settings
 from provider.diarization_prv import diarization_available
 
 
@@ -16,6 +17,7 @@ class InfoService(info_pb2_grpc.InfoServicer):
 
         # Capabilities for the app / ytadmin: "diarization" = "1" if speaker labelling can be requested
         dz_ok, dz_why = diarization_available()
+        st = get_settings()
 
         return info_pb2.InfoResponse(
             app_name="ytcms",
@@ -23,7 +25,14 @@ class InfoService(info_pb2_grpc.InfoServicer):
             host=host,
             version=os.getenv("YTCMS_VERSION", ""),
             uptime=uptime,
-            labels={"diarization": "1" if dz_ok else "0", "diarization_info": dz_why},
+            labels={
+                "diarization": "1" if dz_ok else "0",
+                "diarization_info": dz_why,
+                # shown by the app on the captions page
+                "model": st.model,
+                "device": st.device,
+                "compute_type": st.compute_type,
+            },
             metrics={},
             build_hash=os.getenv("YTCMS_BUILD_HASH", ""),
             build_time=os.getenv("YTCMS_BUILD_TIME", ""),
