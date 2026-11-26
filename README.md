@@ -114,14 +114,14 @@ and in `.env`:
 YTCMS_DIARIZE_ENABLED=true
 YTCMS_DIARIZE_THRESHOLD=0.7
 ```
-Restart the service. `grpcurl -plaintext 127.0.0.1:9099 ytcms.v1.Info/All` should show label `diarization: 1`.
+Restart the service. `grpcurl -plaintext 127.0.0.1:9099 grpc.health.v1.Info/All` should show label `diarization: 1`.
 
 __Calibration.__ The clustering threshold depends on the speaker-embedding model and on the language. Take a video where you know the number of speakers and run:
 ```bash
 python install/diarize_probe.py /path/to/video.webm --thresholds 0.5,0.6,0.7,0.8,0.9
 ```
 Pick the threshold that gives the right number of speakers and put it into `YTCMS_DIARIZE_THRESHOLD`. A bit too low is safer than too high (the latter merges different people).
-Speed is roughly 0.1x of the real time on 2 CPU cores.
+Speed is roughly 0.1x of the real time on 2 CPU cores. Diarization runs in a separate process (`provider/diarize_worker.py`), so it does not block the gRPC server and a crash of the native code cannot take the service down.
 
 __Output format.__ Each cue is wrapped into a WebVTT class span, speakers are numbered by the first appearance:
 ```

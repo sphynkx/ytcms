@@ -139,8 +139,11 @@ class Settings:
         # CSS class prefix in the VTT: <c.spk1>..</c>. Must match the player CSS.
         self.diarize_class_prefix = os.getenv("YTCMS_DIARIZE_CLASS_PREFIX", "spk").strip() or "spk"
         # Refuse to diarize audio longer than this (0 = no limit). The whole
-        # track is held in memory as float32 (~230 MB per hour of audio).
+        # track is held in memory as float32 (~230 MB per hour of audio) by the
+        # diarization subprocess.
         self.diarize_max_audio_sec = float(os.getenv("YTCMS_DIARIZE_MAX_AUDIO_SEC", "0"))
+        # Kill the diarization subprocess if it runs longer than this (0 = never)
+        self.diarize_timeout_sec = float(os.getenv("YTCMS_DIARIZE_TIMEOUT_SEC", "7200"))
 
 
 @lru_cache()

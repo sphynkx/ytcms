@@ -7,71 +7,50 @@ Backend: sherpa-onnx (https://github.com/k2-fsa/sherpa-onnx)
   - clustering: fast agglomerative clustering with a distance threshold
 It runs on CPU through onnxruntime, needs no torch and no Hugging Face token.
 
-The module imports sherpa_onnx lazily, so ytcms starts (and works as before)
-even when the package or the models are not installed.
+The heavy work is done in a SEPARATE PROCESS (provider/diarize_worker.py):
+the native code keeps the GIL for many seconds, which would freeze the gRPC
+server (status polling timeouts) if it ran inside the service process.
+
+This module imports nothing heavy, so ytcms starts (and works as before)
+even when sherpa-onnx or the models are not installed.
 """
 from __future__ import annotations
 
+import json
 import logging
 import os
+import subprocess
+import sys
 import threading
 import wave
-from typing import Callable, Dict, List, Optional, Tuple
+from typing import Callable, List, Optional, Tuple
 
 from config import get_settings
 from utils.diarize_ut import Turn
 
 logger = logging.getLogger("diarization")
 
+_WORKER = os.path.join(os.path.dirname(os.path.abspath(__file__)), "diarize_worker.py")
+
 
 class DiarizationUnavailable(RuntimeError):
     """Diarization is switched off or not installed correctly."""
 
 
-def read_wav_mono16k(path: str, max_sec: float = 0.0):
-    """
-    Read the 16 kHz / mono / 16-bit wav produced by the worker's ffmpeg step.
-    Returns (float32 numpy array in [-1, 1], duration_sec).
-    """
-    import numpy as np
-
-    with wave.open(path, "rb") as w:
-        sr, ch, sw, n = w.getframerate(), w.getnchannels(), w.getsampwidth(), w.getnframes()
-        if sr != 16000 or ch != 1 or sw != 2:
-            raise ValueError(f"unexpected wav format: {sr} Hz, {ch} ch, {sw * 8} bit (need 16000/1/16)")
-        dur = n / float(sr)
-        if max_sec and dur > max_sec:
-            raise DiarizationUnavailable(f"audio is too long for diarization: {dur:.0f}s > {max_sec:.0f}s")
-        raw = w.readframes(n)
-    samples = np.frombuffer(raw, dtype=np.int16).astype(np.float32) / 32768.0
-    return samples, dur
+def wav_duration_sec(path: str) -> float:
+    try:
+        with wave.open(path, "rb") as w:
+            return w.getnframes() / float(w.getframerate() or 1)
+    except (wave.Error, EOFError, OSError) as e:
+        raise RuntimeError(f"cannot read audio for diarization: {e}")
 
 
 class SherpaDiarizer:
     def __init__(self) -> None:
         self._s = get_settings()
-        self._lock = threading.Lock()   # sherpa objects are not documented as thread-safe
-        self._sd = None
-        self._sherpa = None
+        self._lock = threading.Lock()   # one diarization at a time: CPU is the bottleneck
 
-    # -- setup ---------------------------------------------------------------
-    def _config(self, threshold: float, num_clusters: int):
-        s, sh = self._s, self._sherpa
-        return sh.OfflineSpeakerDiarizationConfig(
-            segmentation=sh.OfflineSpeakerSegmentationModelConfig(
-                pyannote=sh.OfflineSpeakerSegmentationPyannoteModelConfig(model=s.diarize_seg_model),
-                num_threads=s.diarize_num_threads,
-            ),
-            embedding=sh.SpeakerEmbeddingExtractorConfig(
-                model=s.diarize_emb_model,
-                num_threads=s.diarize_num_threads,
-            ),
-            clustering=sh.FastClusteringConfig(num_clusters=int(num_clusters), threshold=float(threshold)),
-            min_duration_on=s.diarize_min_duration_on,
-            min_duration_off=s.diarize_min_duration_off,
-        )
-
-    def _ensure_loaded(self, threshold: float, num_clusters: int):
+    def _check_ready(self) -> None:
         s = self._s
         if not s.diarize_enabled:
             raise DiarizationUnavailable("diarization is disabled (YTCMS_DIARIZE_ENABLED=false)")
@@ -79,23 +58,7 @@ class SherpaDiarizer:
             if not path or not os.path.isfile(path):
                 raise DiarizationUnavailable(
                     f"{label} model not found: {path!r} (run install/get_diarization_models.sh)")
-        if self._sherpa is None:
-            try:
-                import sherpa_onnx  # type: ignore
-            except Exception as e:  # ImportError and friends
-                raise DiarizationUnavailable(f"sherpa-onnx is not installed: {e}")
-            self._sherpa = sherpa_onnx
 
-        cfg = self._config(threshold, num_clusters)
-        if self._sd is None:
-            if not cfg.validate():
-                raise DiarizationUnavailable("sherpa-onnx rejected the diarization config (check model paths)")
-            logger.info(f"Loading diarization models seg={s.diarize_seg_model} emb={s.diarize_emb_model}")
-            self._sd = self._sherpa.OfflineSpeakerDiarization(cfg)
-        else:
-            self._sd.set_config(cfg)   # only clustering differs between calls; no model reload
-
-    # -- API -----------------------------------------------------------------
     def diarize(
         self,
         wav_path: str,
@@ -106,32 +69,93 @@ class SherpaDiarizer:
     ) -> List[Turn]:
         """
         Returns speaker turns [(start, end, speaker_id), ...] sorted by start.
+        wav_path: 16 kHz / mono / 16-bit wav (what the worker's ffmpeg step produces).
         num_speakers: exact number if known (overrides the threshold).
         threshold: clustering threshold override.
         progress_cb: called with 0..1.
         """
         s = self._s
+        self._check_ready()
+
         thr = float(threshold) if threshold is not None else s.diarize_threshold
         ncl = int(num_speakers) if num_speakers and int(num_speakers) > 0 else -1
 
-        samples, dur = read_wav_mono16k(wav_path, s.diarize_max_audio_sec)
+        dur = wav_duration_sec(wav_path)
+        if s.diarize_max_audio_sec and dur > s.diarize_max_audio_sec:
+            raise DiarizationUnavailable(
+                f"audio is too long for diarization: {dur:.0f}s > {s.diarize_max_audio_sec:.0f}s")
+
+        cmd = [
+            sys.executable, _WORKER, wav_path,
+            "--seg-model", s.diarize_seg_model,
+            "--emb-model", s.diarize_emb_model,
+            "--threshold", repr(thr),
+            "--num-speakers", str(ncl),
+            "--num-threads", str(s.diarize_num_threads),
+            "--min-on", repr(s.diarize_min_duration_on),
+            "--min-off", repr(s.diarize_min_duration_off),
+        ]
 
         with self._lock:
-            self._ensure_loaded(thr, ncl)
-            if int(self._sd.sample_rate) != 16000:
-                raise DiarizationUnavailable(f"unsupported model sample rate {self._sd.sample_rate}")
+            logger.info(f"Diarizing {dur:.0f}s of audio in a subprocess (threshold={thr}, num_speakers={ncl})")
+            proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, bufsize=1)
 
-            def _cb(done: int, total: int) -> int:
-                if progress_cb and total:
-                    try:
-                        progress_cb(min(1.0, float(done) / float(total)))
-                    except Exception:
-                        pass
-                return 0   # 0 = continue
+            # drain stderr so the child never blocks on a full pipe; keep the tail for diagnostics
+            err_tail: List[str] = []
 
-            logger.info(f"Diarizing {dur:.0f}s of audio (threshold={thr}, num_speakers={ncl})")
-            res = self._sd.process(samples, callback=_cb).sort_by_start_time()
-            turns: List[Turn] = [(float(r.start), float(r.end), int(r.speaker)) for r in res]
+            def _drain() -> None:
+                for line in proc.stderr:  # type: ignore[union-attr]
+                    err_tail.append(line)
+                    del err_tail[:-30]
+
+            t_err = threading.Thread(target=_drain, daemon=True)
+            t_err.start()
+
+            timed_out = {"v": False}
+
+            def _kill() -> None:
+                timed_out["v"] = True
+                try:
+                    proc.kill()
+                except Exception:
+                    pass
+
+            timer: Optional[threading.Timer] = None
+            if s.diarize_timeout_sec and s.diarize_timeout_sec > 0:
+                timer = threading.Timer(s.diarize_timeout_sec, _kill)
+                timer.daemon = True
+                timer.start()
+
+            turns: Optional[List[Turn]] = None
+            err_msg = ""
+            try:
+                for line in proc.stdout:  # type: ignore[union-attr]
+                    tag, _, payload = line.rstrip("\n").partition(" ")
+                    if tag == "P" and progress_cb:
+                        try:
+                            progress_cb(float(payload))
+                        except Exception:
+                            pass
+                    elif tag == "R":
+                        turns = [(float(a), float(b), int(c)) for a, b, c in json.loads(payload)]
+                    elif tag == "E":
+                        err_msg = payload
+                rc = proc.wait()
+            finally:
+                if timer:
+                    timer.cancel()
+                if proc.poll() is None:
+                    proc.kill()
+                    proc.wait()
+                t_err.join(timeout=2)
+
+        if timed_out["v"]:
+            raise RuntimeError(f"diarization timed out after {s.diarize_timeout_sec:.0f}s")
+        if rc == 3:
+            raise DiarizationUnavailable(err_msg or "diarization is not available")
+        if rc != 0 or turns is None:
+            tail = "".join(err_tail)[-500:].strip()
+            raise RuntimeError(f"diarization process failed (rc={rc}): {err_msg or tail or 'no details'}")
 
         logger.info(f"Diarization done: {len(turns)} turns, {len({t[2] for t in turns})} raw speakers")
         return turns
@@ -153,14 +177,16 @@ def get_diarizer() -> SherpaDiarizer:
 
 
 def diarization_available() -> Tuple[bool, str]:
-    """Cheap check (no model loading) used for Info labels and early rejects."""
+    """Cheap check (no model loading, no subprocess) used for Info labels and early rejects."""
     s = get_settings()
     if not s.diarize_enabled:
         return False, "disabled"
     try:
-        import sherpa_onnx  # type: ignore  # noqa: F401
+        import importlib.util
+        if importlib.util.find_spec("sherpa_onnx") is None:
+            return False, "sherpa-onnx is not installed"
     except Exception as e:
-        return False, f"sherpa-onnx missing: {e}"
+        return False, f"sherpa-onnx check failed: {e}"
     for p in (s.diarize_seg_model, s.diarize_emb_model):
         if not p or not os.path.isfile(p):
             return False, f"model missing: {p}"

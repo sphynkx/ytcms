@@ -81,8 +81,18 @@ def main() -> None:
     print("Job accepted:", ack.job_id, "options:", opts or "-")
 
     last = None
+    errors = 0
     while True:
-        st = stub.GetStatus(ytcms_pb2.GetStatusRequest(job_id=ack.job_id), metadata=md, timeout=30).status
+        try:
+            st = stub.GetStatus(ytcms_pb2.GetStatusRequest(job_id=ack.job_id), metadata=md, timeout=30).status
+            errors = 0
+        except grpc.RpcError as e:  # a status poll may fail now and then; the job itself keeps running
+            errors += 1
+            print(f"status poll failed ({e.code().name}), retry {errors}/5")
+            if errors >= 5:
+                raise
+            time.sleep(args.wait)
+            continue
         if st.percent != last:
             print(f"state={ytcms_pb2.JobStatus.State.Name(st.state)} percent={st.percent}")
             last = st.percent
