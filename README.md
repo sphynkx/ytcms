@@ -32,6 +32,8 @@ Default config is 127.0.0.1:9099 but you may reconfigure it to multiserver confi
 YTCMS_WORKER_CONCURRENCY=2
 YTCMS_MODEL=large-v3
 YTCMS_COMPUTE_TYPE=float32
+# CPU performance (see "Performance on CPU" below): CPU_THREADS * WORKER_CONCURRENCY ~ number of cores
+YTCMS_CPU_THREADS=8
 
 # Transcription parameters
 YTCMS_BEAM_SIZE=8
@@ -64,6 +66,10 @@ YTCMS_LID_CONFIDENCE=0.85
 YTCMS_LID_FAVOR_NEIGHBORS=true
 ```
 
+All settings are described in `config/config.py` (a commented example is in `install/.env.example`).
+The service reads `.env` from its own directory (another file: `YTCMS_DOTENV_PATH`).
+If `--host/--port` are not given on the command line, `YTCMS_HOST`/`YTCMS_PORT` from `.env` are used.
+
 Make first run manually to initially download big model files:
 ```bash
 export YTCMS_TOKEN="MY_SECRET_TOKEN"
@@ -83,6 +89,45 @@ sudo systemctl enable --now ytcms.service
 sudo systemctl status ytcms.service
 journalctl -u ytcms.service -f
 ```
+The unit starts `/opt/ytcms/.venv/bin/python /opt/ytcms/run.py` directly (without `run.sh`; host and port come from `.env`)
+and starts after Redis (`After=`/`Wants=redis.service`): without Redis the service cannot accept jobs
+(the application shows "Captions: error"). Make sure Redis starts at boot (`systemctl enable redis`);
+if its unit has another name on your host, fix it in the unit file.
+
+## Performance on CPU
+By default CTranslate2 uses only **4 threads** for a transcription, so on a many-core host the load stays low
+and the work runs on a few cores. Tune:
+
+| setting | meaning |
+|---|---|
+| `YTCMS_CPU_THREADS` | threads used by one transcription (`WhisperModel(cpu_threads=...)`). `0` = library default (4) |
+| `YTCMS_WORKER_CONCURRENCY` | how many jobs are processed at the same time (worker threads) |
+| `YTCMS_NUM_WORKERS` | how many transcriptions the shared model really runs in parallel (`WhisperModel(num_workers=...)`); `0` = same as `YTCMS_WORKER_CONCURRENCY` |
+
+Rule of thumb: `CPU_THREADS * WORKER_CONCURRENCY` about the number of physical cores (`nproc`). A single job gets faster with
+more `CPU_THREADS` (the gain flattens out above 8-16 threads); several parallel jobs raise throughput, but each of them is
+slower and needs its own working memory. Raising `YTCMS_WORKER_CONCURRENCY` alone does nothing useful: with the default
+`num_workers=1` the model still runs one transcription at a time (`YTCMS_NUM_WORKERS` follows it automatically).
+Diarization runs in a separate process and has its own `YTCMS_DIARIZE_NUM_THREADS`.
+`YTCMS_COMPUTE_TYPE=int8` is about 1.5-2 times faster than `float32` with a small loss of quality.
+
+## Whisper hallucinations
+Whisper was trained on video subtitles and over silence, music or noise it likes to "recognize" credits and sign-offs
+that nobody said: `Субтитры сделал DimaTorzok`, `Subtitles by the Amara.org community`, `Titulky vytvořil JohnyX`,
+`Altyazı M.K.`, `ترجمة نانسي قنقر`, `Thanks for watching`... ytcms removes them from the captions (on by default,
+`YTCMS_HALLUCINATION_FILTER=false` switches it off):
+
+* **credits** - distinctive credit phrases are removed everywhere (the whole sentence that contains them; a segment with
+  nothing else is dropped, in a longer segment only the credit sentence is cut out);
+* **weak phrases** - `thank you`, `спасибо за просмотр`, `продолжение следует`... are removed only if Whisper itself marks the
+  segment as not speech (`no_speech_prob >= YTCMS_HALLUCINATION_WEAK_NSP`, default 0.35), so a person who really says
+  "thank you" is safe;
+* **loops** - more than `YTCMS_HALLUCINATION_MAX_REPEAT` (6) identical segments in a row are collapsed to two;
+* optionally `YTCMS_HALLUCINATION_SILENCE_THRESHOLD` (seconds) turns on the faster-whisper option of the same name.
+
+The phrases are regular expressions in `config/hallucinations.txt` (sections `[credits]` and `[weak]`): when you meet a new
+phantom line, add it there and restart the service. The number of removed items is written to the captions meta file as `hallucinations_removed`, details go to the log.
+The filter works at generation time; captions that already exist (and the label mode) are never modified.
 
 ## Run via docker
 As above:
@@ -101,7 +146,7 @@ docker-compose logs -f
 
 ## Speaker diarization (optional)
 The service can mark who speaks in the captions, so that the player may colour the lines of different speakers differently.
-It runs on CPU (sherpa-onnx + onnxruntime, no torch, no Hugging Face token) and is **off by default**: with `YTCMS_DIARIZE_ENABLED=false` the service works exactly as before.
+It runs on CPU (sherpa-onnx + onnxruntime, no torch, no Hugging Face token) and is **on by default** (`YTCMS_DIARIZE_ENABLED=true`). If the models are not installed (see below) the service reports diarization as unavailable and produces plain captions as before; with `YTCMS_DIARIZE_ENABLED=false` it is switched off completely.
 
 Enable:
 ```bash

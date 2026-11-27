@@ -301,6 +301,8 @@ class JobQueue:
                 "source": "ytcms",
                 "job_id": job_id,
             }
+            if isinstance(meta, dict) and meta.get("hallucinations_removed") is not None:
+                meta_obj["hallucinations_removed"] = int(meta.get("hallucinations_removed") or 0)
             if want_diarize:
                 meta_obj["diarization"] = dict(dz_info, backend=settings.diarize_backend,
                                                class_prefix=settings.diarize_class_prefix,

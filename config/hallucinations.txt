@@ -1,0 +1,104 @@
+# Known Whisper hallucinations ("phantom" lines that the model invents over silence, music or noise
+# because it was trained on subtitles that contain credits and sign-offs).
+#
+# One regular expression per line (Python `re`), blank lines and lines starting with '#' are ignored.
+# Edit the list freely: when you meet a new phantom phrase in generated captions, add a line here
+# and restart ytcms (no code changes needed). Used by utils/hallucination_ut.py.
+#
+# [credits]  Distinctive credit phrases. Matched case-insensitively against the original text.
+#            The whole SENTENCE that contains a match is removed, wherever it is in the video;
+#            a segment that has nothing else left is dropped. Keep these patterns specific
+#            (a name, a site, a "subtitles by" construction) because they are applied everywhere.
+# [weak]     Phrases that real people say too ("thank you", "спасибо за просмотр"). Matched against the
+#            WHOLE segment text, lower-cased and without punctuation. Removed only if Whisper itself
+#            believes that the segment is not speech (no_speech_prob >= YTCMS_HALLUCINATION_WEAK_NSP),
+#            so a speaker who really says "thank you" is safe.
+
+[credits]
+# --- Russian (the famous "Субтитры сделал DimaTorzok") ---
+dimatorzok
+субтитры\s+(сделал|создавал|делал|подогнал|добавил|предоставил|подготовил|перевёл|перевел|редактировал|выполнил)\w*
+редактор\s+субтитров
+корректор\s+\w\.\s*\w+
+спасибо\s+за\s+субтитры
+субтитры\s+подготовлен
+# --- Ukrainian ---
+субтитри\s+(створ|зроби|підготу|додав)\w*
+# --- English ---
+amara\.org
+(subtitles?|subtitled|captions?|captioned|subs)\s+(by|made\s+by|created\s+by|provided\s+by)\b
+electric\s+unicorn
+www\.mooji\.org
+www\.zeoranger\.co\.uk
+mesmerism\.info
+# --- Italian ---
+\bqtss\b
+sottotitoli\s+(e\s+revisione\s+)?(a\s+cura\s+di|creati|di)\b
+# --- French ---
+sous-?titr(es?|age)\s+(réalisés?|par|st)\b
+sous-?titrage\s+st'?\s*\d+
+# --- German ---
+untertitel\w*\s+(der|von|aufgrund|des|im\s+auftrag)\b
+copyright\s+wdr\s+\d{4}
+# --- Spanish / Portuguese ---
+subt[ií]tulos?\s+(realizados?|por|creados?)\b
+subtitulado\s+por
+legendas?\s+(pela|por|de)\s+comunidade
+# --- Polish / Dutch / Czech ---
+napisy\s+(stworzone|wykonane|przygotowane)\b
+ondertitel\w*\s+(ingediend|door)\b
+titulky\s+(vytvořil|vytvořila|od)\b
+# --- Turkish ---
+altyaz[ıi]\s*:?\s*m\.\s?k\b
+# --- Arabic ---
+نانسي\s+قنقر
+# --- Chinese ---
+字幕由.{0,20}(提供|制作|社区)
+明镜与点点栏目
+请不吝点赞
+字幕志愿者
+
+[weak]
+# --- Russian ---
+спасибо
+спасибо за просмотр
+спасибо за внимание
+спасибо что смотрели
+продолжение следует
+подписывайтесь на (мой )?канал
+подписывайтесь на канал и ставьте лайки
+ставьте лайки
+не забудьте подписаться
+до новых встреч
+# --- Ukrainian ---
+дякую за перегляд
+дякую за увагу
+# --- English ---
+you
+thank you
+thank you very much
+thanks
+thanks for watching
+thank you for watching
+thanks for watching and electric unicorn
+please subscribe
+please subscribe to my channel
+like and subscribe
+see you next time
+see you in the next video
+bye
+bye bye
+# --- German / French / Spanish ---
+vielen dank fürs zuschauen
+danke fürs zuschauen
+merci d avoir regardé cette vidéo
+merci d avoir regardé
+gracias por ver el video
+gracias por ver
+# --- Turkish ---
+izlediğiniz için teşekkürler
+# --- Japanese / Korean / Chinese ---
+ご視聴ありがとうございました
+チャンネル登録お願いします
+시청해 주셔서 감사합니다
+感谢观看

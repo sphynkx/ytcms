@@ -1,4 +1,5 @@
 import asyncio
+import inspect
 import math
 import os
 import re
@@ -7,6 +8,7 @@ import tempfile
 from typing import Any, Dict, List, Tuple, Optional, Callable
 from faster_whisper import WhisperModel
 from config import get_settings
+from utils.hallucination_ut import HallucinationFilter
 
 # Try import fastText (optional). If unavailable, LID is disabled.
 try:
@@ -16,6 +18,12 @@ except Exception:
 
 _SUPPORTED = {"int8", "float32"}
 
+# faster-whisper option, absent in very old versions
+try:
+    _HAS_HALLUCINATION_SILENCE = "hallucination_silence_threshold" in inspect.signature(WhisperModel.transcribe).parameters
+except Exception:
+    _HAS_HALLUCINATION_SILENCE = False
+
 def _sanitize_compute_type(ct: str) -> str:
     return ct if ct in _SUPPORTED else "int8"
 
@@ -24,6 +32,17 @@ def _safe_progress(cb: Callable[[float], None], value: float) -> None:
         cb(value)
     except Exception:
         pass
+
+def _seg_dict(seg, start: float, end: float) -> Dict[str, Any]:
+    """Segment as a plain dict. 'nsp' (no_speech_prob) is used by the hallucination filter and ignored elsewhere."""
+    d: Dict[str, Any] = {"start": start, "end": end, "text": seg.text.strip()}
+    nsp = getattr(seg, "no_speech_prob", None)
+    if nsp is not None:
+        try:
+            d["nsp"] = float(nsp)
+        except Exception:
+            pass
+    return d
 
 def _fmt_pct(x: float) -> str:
     try:
@@ -250,10 +269,18 @@ class FasterWhisperProvider:
         self.model_name = model_name
         self.device = device
         self.compute_type = compute_type
-        self._model = WhisperModel(model_name, device=device, compute_type=compute_type)
+        settings = get_settings()
+        # cpu_threads: threads of ONE transcription (0 = CTranslate2 default = 4, whatever the core count).
+        # num_workers: parallel transcriptions (only useful together with YTCMS_WORKER_CONCURRENCY > 1).
+        self.cpu_threads = int(getattr(settings, "cpu_threads", 0) or 0)
+        self.num_workers = max(1, int(getattr(settings, "num_workers", 1) or 1))
+        self._model = WhisperModel(
+            model_name, device=device, compute_type=compute_type,
+            cpu_threads=self.cpu_threads, num_workers=self.num_workers,
+        )
+        self._halluc = HallucinationFilter.from_settings(settings)
 
         # Optional LID
-        settings = get_settings()
         self._lid_conf = {
             "enabled": bool(getattr(settings, "lid_enabled", False)),
             "path": getattr(settings, "lid_model_path", "") or "",
@@ -266,7 +293,22 @@ class FasterWhisperProvider:
             size_label = getattr(self._model, "model_size", "unknown")
         except Exception:
             size_label = "unknown"
-        print(f"[ytcms] Model loaded name={model_name} size_label={size_label} device={device} compute_type={compute_type}")
+        print(f"[ytcms] Model loaded name={model_name} size_label={size_label} device={device} compute_type={compute_type} "
+              f"cpu_threads={self.cpu_threads or 'default(4)'} num_workers={self.num_workers} "
+              f"hallucination_filter={'on' if self._halluc else 'off'}")
+
+    def _drop_hallucinations(self, segs: List[Dict[str, Any]]) -> Tuple[List[Dict[str, Any]], int]:
+        """Remove known Whisper phantom lines (credits like 'Субтитры сделал DimaTorzok', loops). Never raises."""
+        if not self._halluc or not segs:
+            return segs, 0
+        try:
+            clean, removed = self._halluc.apply(segs)
+            if removed:
+                print(f"[ytcms] Hallucination filter: removed/cut {removed} item(s), {len(clean)} segments left")
+            return clean, removed
+        except Exception as e:
+            print(f"[ytcms] Hallucination filter failed, segments kept as is: {e}")
+            return segs, 0
 
     # -------- core transcribe call wrapper --------
     def _transcribe_call(
@@ -300,6 +342,10 @@ class FasterWhisperProvider:
             kwargs["initial_prompt"] = iprompt
         if want_words:
             kwargs["word_timestamps"] = True
+        hst = float(getattr(settings, "hallucination_silence_threshold", 0.0) or 0.0)
+        if hst > 0 and _HAS_HALLUCINATION_SILENCE:
+            kwargs["word_timestamps"] = True  # required by the option
+            kwargs["hallucination_silence_threshold"] = hst
         try:
             return self._model.transcribe(audio_path, **kwargs)
         except TypeError:
@@ -380,11 +426,12 @@ class FasterWhisperProvider:
             segs: List[Dict[str, Any]] = []
             words_map: Dict[int, List[Dict[str, Any]]] = {}
             for idx, seg in enumerate(seg_iter):
-                segs.append({"start": float(seg.start), "end": float(seg.end), "text": seg.text.strip()})
+                segs.append(_seg_dict(seg, float(seg.start), float(seg.end)))
                 wlist = self._collect_words(seg, 0.0)
                 if wlist:
                     words_map[idx] = wlist
             segs = _drop_leading_disclaimer(segs, disclaimer_max_sec)
+            segs, hall_removed = self._drop_hallucinations(segs)
             segs = _filter_noise_segments(segs, filter_noise)
             segs = _split_long_segments(segs, words_map, max_segment_sec, max_segment_chars, subseg_max_sec)
             meta = {
@@ -397,6 +444,7 @@ class FasterWhisperProvider:
                 "lang_detected": getattr(info, "language", None) or "unknown",
                 "task": task,
                 "mixed_mode": True,
+                "hallucinations_removed": hall_removed,
             }
             return segs, meta
 
@@ -446,7 +494,7 @@ class FasterWhisperProvider:
                 for sidx, seg in enumerate(seg_iter):
                     seg_abs_start = float(seg.start) + real_start
                     seg_abs_end = float(seg.end) + real_start
-                    seg_list.append({"start": seg_abs_start, "end": seg_abs_end, "text": seg.text.strip()})
+                    seg_list.append(_seg_dict(seg, seg_abs_start, seg_abs_end))
                     wlist = self._collect_words(seg, real_start)
                     if wlist:
                         words_map_local[sidx] = wlist
@@ -534,7 +582,7 @@ class FasterWhisperProvider:
                                 seg_list2: List[Dict[str, Any]] = []; words_map_local2: Dict[int, List[Dict[str, Any]]] = {}
                                 for sidx2, seg2 in enumerate(seg_iter2):
                                     ss2 = float(seg2.start) + real_start; ee2 = float(seg2.end) + real_start
-                                    seg_list2.append({"start": ss2, "end": ee2, "text": seg2.text.strip()})
+                                    seg_list2.append(_seg_dict(seg2, ss2, ee2))
                                     wlist2 = self._collect_words(seg2, real_start)
                                     if wlist2:
                                         words_map_local2[sidx2] = wlist2
@@ -559,7 +607,7 @@ class FasterWhisperProvider:
                         segs3: List[Dict[str, Any]] = []; words_map_local3: Dict[int, List[Dict[str, Any]]] = {}
                         for sidx3, seg3 in enumerate(seg_iter3):
                             ss3 = float(seg3.start) + real_start; ee3 = float(seg3.end) + real_start
-                            segs3.append({"start": ss3, "end": ee3, "text": seg3.text.strip()})
+                            segs3.append(_seg_dict(seg3, ss3, ee3))
                             wlist3 = self._collect_words(seg3, real_start)
                             if wlist3:
                                 words_map_local3[sidx3] = wlist3
@@ -585,6 +633,7 @@ class FasterWhisperProvider:
             disclaimer_max_sec = float(getattr(settings, "disclaimer_max_sec", 4.0))
             filter_noise = bool(getattr(settings, "filter_noise_segments", True))
             all_segs = _drop_leading_disclaimer(all_segs, disclaimer_max_sec)
+            all_segs, hall_removed = self._drop_hallucinations(all_segs)
             all_segs = _filter_noise_segments(all_segs, filter_noise)
             all_segs = _split_long_segments(all_segs, words_map_global, max_segment_sec, max_segment_chars, subseg_max_sec)
             all_segs = _drop_leading_disclaimer(all_segs, disclaimer_max_sec)
@@ -606,6 +655,7 @@ class FasterWhisperProvider:
                 "mixed_lookbehind_sec": lookbehind_sec,
                 "mixed_chunk_langs": [cd["lang"] for cd in chunk_data],
                 "mixed_chunk_lid": lid_summary,
+                "hallucinations_removed": hall_removed,
             }
             print(f"[ytcms] Mixed: done chunks={total_chunks} total_segs={len(all_segs)}")
             return all_segs, meta
@@ -655,7 +705,7 @@ class FasterWhisperProvider:
             raw_segs: List[Dict[str, Any]] = []
             words_map: Dict[int, List[Dict[str, Any]]] = {}
             for idx, seg in enumerate(seg_iter):
-                raw_segs.append({"start": float(seg.start), "end": float(seg.end), "text": seg.text.strip()})
+                raw_segs.append(_seg_dict(seg, float(seg.start), float(seg.end)))
                 wlist = self._collect_words(seg, 0.0)
                 if wlist:
                     words_map[idx] = wlist
@@ -683,6 +733,7 @@ class FasterWhisperProvider:
             filter_noise = bool(getattr(settings, "filter_noise_segments", True))
 
             raw_segs = _drop_leading_disclaimer(raw_segs, disclaimer_max_sec)
+            raw_segs, hall_removed = self._drop_hallucinations(raw_segs)
             raw_segs = _filter_noise_segments(raw_segs, filter_noise)
             raw_segs = _split_long_segments(raw_segs, words_map, max_segment_sec, max_segment_chars, subseg_max_sec)
             raw_segs = _drop_leading_disclaimer(raw_segs, disclaimer_max_sec)
@@ -698,6 +749,7 @@ class FasterWhisperProvider:
                 "lang_detected": getattr(info, "language", None),
                 "task": task,
                 "mixed_mode": False,
+                "hallucinations_removed": hall_removed,
             }
             print(f"[ytcms] Transcribe done segments={len(raw_segs)} lang_used={meta['lang_detected']}")
             return raw_segs, meta

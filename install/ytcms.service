@@ -1,17 +1,25 @@
 [Unit]
 Description=YTCMS Caption Service (supplemental for YurTube app)
-After=network-online.target
-Wants=network-online.target
+# ytcms keeps the job state in Redis: start after it (Wants = a missing/remote Redis does not block the start).
+# If Redis has another unit name on your host (check: systemctl list-unit-files | grep -i redis) - fix it here.
+After=network-online.target redis.service
+Wants=network-online.target redis.service
 
 [Service]
 Type=simple
-WorkingDirectory=/opt/ytcms
-EnvironmentFile=-/opt/ytcms/.env
-ExecStart=/opt/ytcms/run.sh
 User=root
 Group=root
+
+WorkingDirectory=/opt/ytcms
+
+# Settings are read from /opt/ytcms/.env by the service itself (config/config.py).
+# run.sh is only for manual test runs; the unit starts the interpreter directly.
+Environment=PYTHONUNBUFFERED=1
+ExecStart=/opt/ytcms/.venv/bin/python /opt/ytcms/run.py
+
 Restart=on-failure
 RestartSec=3
+TimeoutStopSec=30
 StandardOutput=journal
 StandardError=journal
 

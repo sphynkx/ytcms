@@ -4,9 +4,12 @@ from pathlib import Path
 from dotenv import load_dotenv
 
 
+# This file lives in <service dir>/config/, so the service directory is one level up.
+_SERVICE_DIR = Path(__file__).resolve().parent.parent
+
+
 def _load_dotenv() -> None:
-    project_root = Path(__file__).resolve().parent
-    env_path = os.getenv("YTCMS_DOTENV_PATH", str(project_root / ".env"))
+    env_path = os.getenv("YTCMS_DOTENV_PATH", str(_SERVICE_DIR / ".env"))
     load_dotenv(env_path, override=False)
 
 _load_dotenv()
@@ -17,7 +20,7 @@ def _resolve_path(p: str) -> str:
     p = (p or "").strip()
     if not p or os.path.isabs(p):
         return p
-    return str(Path(__file__).resolve().parent / p)
+    return str(_SERVICE_DIR / p)
 
 
 def _parse_bool(val: str, default: bool) -> bool:
@@ -46,7 +49,14 @@ class Settings:
 
         # limits/workers/statuses
         self.max_in_memory_video_bytes = int(os.getenv("YTCMS_MAX_VIDEO_BYTES", "524288000"))  # 500MB
-        self.worker_concurrency = int(os.getenv("YTCMS_WORKER_CONCURRENCY", "1"))
+        # Number of jobs processed at the same time (worker threads). All of them share ONE model.
+        self.worker_concurrency = max(1, int(os.getenv("YTCMS_WORKER_CONCURRENCY", "1")))
+        # CTranslate2 threads used by ONE transcription on CPU (WhisperModel cpu_threads).
+        # 0 = library default, which is only 4 threads even on a 16-core machine.
+        self.cpu_threads = max(0, int(os.getenv("YTCMS_CPU_THREADS", "0")))
+        # How many transcriptions the model can really run in parallel (WhisperModel num_workers).
+        # 0 = same as YTCMS_WORKER_CONCURRENCY. Rule of thumb: CPU_THREADS * NUM_WORKERS ~ number of cores.
+        self.num_workers = max(0, int(os.getenv("YTCMS_NUM_WORKERS", "0"))) or self.worker_concurrency
         self.status_push_interval = float(os.getenv("YTCMS_STATUS_PUSH_INTERVAL", "1.0"))
 
         # temp directory
@@ -102,6 +112,20 @@ class Settings:
         # Filter noise segments (like '____', '---', mostly punctuation)
         self.filter_noise_segments = _parse_bool(os.getenv("YTCMS_FILTER_NOISE_SEGMENTS", "true"), True)
 
+        # Whisper hallucinations over silence/music: "Субтитры сделал DimaTorzok", "Subtitles by the
+        # Amara.org community", "Thanks for watching" ... (see utils/hallucination_ut.py)
+        self.hallucination_filter = _parse_bool(os.getenv("YTCMS_HALLUCINATION_FILTER", "true"), True)
+        # Editable list of known phrases (regexes), relative paths are relative to the service directory
+        self.hallucination_file = _resolve_path(os.getenv("YTCMS_HALLUCINATION_FILE", "config/hallucinations.txt"))
+        # "Weak" phrases (thank you, thanks for watching...) are removed only if Whisper itself thinks
+        # the segment is not speech: no_speech_prob >= this value. 1.1 = never remove weak phrases.
+        self.hallucination_weak_nsp = float(os.getenv("YTCMS_HALLUCINATION_WEAK_NSP", "0.35"))
+        # Collapse runs of identical consecutive segments (decoder loops) longer than this (0 = off)
+        self.hallucination_max_repeat = max(0, int(os.getenv("YTCMS_HALLUCINATION_MAX_REPEAT", "6")))
+        # faster-whisper option: skip a segment that looks like a hallucination when it is surrounded
+        # by silence longer than N sec (needs word timestamps). 0 = off.
+        self.hallucination_silence_threshold = max(0.0, float(os.getenv("YTCMS_HALLUCINATION_SILENCE_THRESHOLD", "0")))
+
         # Language ID (fastText)
         self.lid_enabled = _parse_bool(os.getenv("YTCMS_LID_ENABLED", "false"), False)
         self.lid_model_path = os.getenv("YTCMS_LID_MODEL_PATH", "").strip()
@@ -116,7 +140,7 @@ class Settings:
         # === Speaker diarization (optional; colouring of captions by speaker) ===
         # Master switch. When false the service behaves exactly as before and
         # ignores the "diarize" job option (label-only jobs are rejected).
-        self.diarize_enabled = _parse_bool(os.getenv("YTCMS_DIARIZE_ENABLED", "false"), False)
+        self.diarize_enabled = _parse_bool(os.getenv("YTCMS_DIARIZE_ENABLED", "true"), True)
         # Only "sherpa" (sherpa-onnx: pyannote segmentation + speaker embeddings, CPU, no torch).
         self.diarize_backend = os.getenv("YTCMS_DIARIZE_BACKEND", "sherpa").strip().lower()
         # Model paths; relative ones are resolved against the service directory.
