@@ -22,12 +22,14 @@ from config import get_settings
 
 
 def main():
-    parser = argparse.ArgumentParser()
-    parser.add_argument("--host", default="0.0.0.0")
-    parser.add_argument("--port", type=int, default=9099)
-    args = parser.parse_args()
-
     settings = get_settings()
+
+    # Defaults come from YTCMS_HOST / YTCMS_PORT (.env); command line options override them.
+    # For a server behind an nginx grpc proxy set YTCMS_HOST=127.0.0.1.
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--host", default=settings.host)
+    parser.add_argument("--port", type=int, default=settings.port)
+    args = parser.parse_args()
 
     queue = JobQueue()
     asyncio.run(queue.start_workers())

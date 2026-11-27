@@ -29,6 +29,7 @@ def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--host", default="127.0.0.1")
     ap.add_argument("--port", type=int, default=9099)
+    ap.add_argument("--tls", action="store_true", help="TLS to the ytcms server (e.g. behind the nginx grpc proxy: --host veda.wiki --port 8443 --tls)")
     ap.add_argument("--token", required=True, help="ytcms token")
     ap.add_argument("--storage", required=True, help="ytstorage address host:port")
     ap.add_argument("--storage-token", default="")
@@ -76,7 +77,9 @@ def main() -> None:
         req.options.update(opts)
 
     md = [("authorization", f"Bearer {args.token}")]
-    stub = ytcms_pb2_grpc.CaptionsServiceStub(grpc.insecure_channel(f"{args.host}:{args.port}"))
+    target = f"{args.host}:{args.port}"
+    channel = grpc.secure_channel(target, grpc.ssl_channel_credentials()) if args.tls else grpc.insecure_channel(target)
+    stub = ytcms_pb2_grpc.CaptionsServiceStub(channel)
 
     ack = stub.SubmitJob(req, metadata=md, timeout=60)
     if not ack.accepted:

@@ -15,6 +15,7 @@ install/mongo_setup.js
 
 .venv/
 .env
+.env*
 install/.env
 install/docker/.env
 

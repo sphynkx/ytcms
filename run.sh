@@ -4,4 +4,5 @@ source .venv/bin/activate
 ##python -m grpc_tools.protoc  -I proto --python_out=. --grpc_python_out=. proto/captions.proto
 
 ##
-python run.py --host 0.0.0.0 --port 9099
+# host/port: YTCMS_HOST (default 0.0.0.0) and YTCMS_PORT (default 9099) from .env
+python run.py

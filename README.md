@@ -172,3 +172,17 @@ If one person is split into several "speakers" (intonation changes) raise `YTCMS
 raise `YTCMS_DIARIZE_MIN_SPEAKER_RATIO` (speakers who talk less than this share of all speech are merged into the neighbouring
 speaker) or pass the exact number of speakers in the job (`num_speakers`) - the most reliable way when it is known.
 Use `install/diarize_probe.py` to compare thresholds and embedding models on a real recording.
+
+## Running on a remote host (behind nginx)
+
+ytcms can run outside the local network of the application. The application talks to it through an nginx
+TLS gRPC proxy; ytcms itself stays on `127.0.0.1` and is not visible from the internet.
+
+1. `.env` on the ytcms host: `YTCMS_HOST=127.0.0.1`, a real `YTCMS_TOKEN`.
+2. nginx on that host: `install/nginx/ytcms_grpc.conf` (own port, own `server` block, source IP allow list,
+   `client_max_body_size 0`).
+3. In the application: `YTCMS_SERVERS=grpcs://host.example.org:8443`, the same `YTCMS_TOKEN`
+   (see the application's README for `YTSTORAGE_PUBLIC_GRPC_*`).
+
+ytcms downloads the video from the application's ytstorage and uploads the captions back by the storage address
+that comes with every job, so that storage must be reachable from the ytcms host (TLS + token + IP allow list).
