@@ -150,6 +150,14 @@ class Settings:
         self.diarize_emb_model = _resolve_path(os.getenv(
             "YTCMS_DIARIZE_EMB_MODEL",
             "models/diarization/nemo_en_titanet_small.onnx"))
+        # Catalog of embedding models (see utils/diarize_models_ut.py, config/diarization.json):
+        # the file with the models and their own parameters, the directory with the .onnx files,
+        # an optional comma separated list of ids to offer (default: all that are described) and the
+        # default model: an id from the catalog (or, as before, a path to a .onnx file; empty = the catalog default).
+        self.diarize_models_file = _resolve_path(os.getenv("YTCMS_DIARIZE_MODELS_FILE", "config/diarization.json"))
+        self.diarize_models_dir = _resolve_path(os.getenv("YTCMS_DIARIZE_MODELS_DIR", "models/diarization"))
+        self.diarize_models_list = [x.strip() for x in os.getenv("YTCMS_DIARIZE_MODELS", "").split(",") if x.strip()]
+        self.diarize_emb_model_raw = os.getenv("YTCMS_DIARIZE_EMB_MODEL", "").strip()
         # Clustering threshold: higher -> fewer speakers. Depends on the embedding model!
         # Calibrate with install/diarize_probe.py on a video with a known number of speakers.
         self.diarize_threshold = float(os.getenv("YTCMS_DIARIZE_THRESHOLD", "0.7"))

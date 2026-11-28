@@ -27,6 +27,7 @@ from typing import Callable, List, Optional, Tuple
 
 from config import get_settings
 from utils.diarize_ut import Turn
+from utils.diarize_models_ut import ModelSpec, get_catalog
 
 logger = logging.getLogger("diarization")
 
@@ -50,14 +51,22 @@ class SherpaDiarizer:
         self._s = get_settings()
         self._lock = threading.Lock()   # one diarization at a time: CPU is the bottleneck
 
+    def resolve_model(self, model: Optional[str] = None) -> ModelSpec:
+        """The embedding model for a job: the requested id, or the default one of the catalog."""
+        spec = get_catalog(self._s).get(model)
+        if spec is None:
+            ids = ", ".join(m.id for m in get_catalog(self._s).available()) or "none"
+            raise DiarizationUnavailable(
+                f"diarization model {model!r} is not available (available: {ids}; run install/get_diarization_models.sh)")
+        return spec
+
     def _check_ready(self) -> None:
         s = self._s
         if not s.diarize_enabled:
             raise DiarizationUnavailable("diarization is disabled (YTCMS_DIARIZE_ENABLED=false)")
-        for label, path in (("segmentation", s.diarize_seg_model), ("embedding", s.diarize_emb_model)):
-            if not path or not os.path.isfile(path):
-                raise DiarizationUnavailable(
-                    f"{label} model not found: {path!r} (run install/get_diarization_models.sh)")
+        if not s.diarize_seg_model or not os.path.isfile(s.diarize_seg_model):
+            raise DiarizationUnavailable(
+                f"segmentation model not found: {s.diarize_seg_model!r} (run install/get_diarization_models.sh)")
 
     def diarize(
         self,
@@ -65,19 +74,30 @@ class SherpaDiarizer:
         *,
         num_speakers: Optional[int] = None,
         threshold: Optional[float] = None,
+        model: Optional[str] = None,
+        emb_model_path: Optional[str] = None,
         progress_cb: Optional[Callable[[float], None]] = None,
     ) -> List[Turn]:
         """
         Returns speaker turns [(start, end, speaker_id), ...] sorted by start.
         wav_path: 16 kHz / mono / 16-bit wav (what the worker's ffmpeg step produces).
         num_speakers: exact number if known (overrides the threshold).
-        threshold: clustering threshold override.
+        threshold: clustering threshold override (default: the threshold of the chosen model).
+        model: id of the embedding model from the catalog (default: the catalog default).
+        emb_model_path: a .onnx file to use instead of a catalog model (calibration tool only).
         progress_cb: called with 0..1.
         """
         s = self._s
         self._check_ready()
 
-        thr = float(threshold) if threshold is not None else s.diarize_threshold
+        if emb_model_path:
+            emb_path, thr_default = emb_model_path, s.diarize_threshold
+            if not os.path.isfile(emb_path):
+                raise DiarizationUnavailable(f"embedding model not found: {emb_path!r}")
+        else:
+            spec = self.resolve_model(model)
+            emb_path, thr_default = spec.path, spec.threshold
+        thr = float(threshold) if threshold is not None else thr_default
         ncl = int(num_speakers) if num_speakers and int(num_speakers) > 0 else -1
 
         dur = wav_duration_sec(wav_path)
@@ -88,7 +108,7 @@ class SherpaDiarizer:
         cmd = [
             sys.executable, _WORKER, wav_path,
             "--seg-model", s.diarize_seg_model,
-            "--emb-model", s.diarize_emb_model,
+            "--emb-model", emb_path,
             "--threshold", repr(thr),
             "--num-speakers", str(ncl),
             "--num-threads", str(s.diarize_num_threads),
@@ -97,7 +117,8 @@ class SherpaDiarizer:
         ]
 
         with self._lock:
-            logger.info(f"Diarizing {dur:.0f}s of audio in a subprocess (threshold={thr}, num_speakers={ncl})")
+            logger.info(f"Diarizing {dur:.0f}s of audio in a subprocess "
+                        f"(model={os.path.basename(emb_path)}, threshold={thr}, num_speakers={ncl})")
             proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, bufsize=1)
 
             # drain stderr so the child never blocks on a full pipe; keep the tail for diagnostics
@@ -187,7 +208,15 @@ def diarization_available() -> Tuple[bool, str]:
             return False, "sherpa-onnx is not installed"
     except Exception as e:
         return False, f"sherpa-onnx check failed: {e}"
-    for p in (s.diarize_seg_model, s.diarize_emb_model):
-        if not p or not os.path.isfile(p):
-            return False, f"model missing: {p}"
+    if not s.diarize_seg_model or not os.path.isfile(s.diarize_seg_model):
+        return False, f"model missing: {s.diarize_seg_model}"
+    cat = get_catalog(s)
+    if not cat.available():
+        return False, "no embedding model available (run install/get_diarization_models.sh)"
     return True, "ok"
+
+
+def diarization_models() -> Tuple[List[dict], str]:
+    """([{id, title, threshold, default}, ...] of the available models, default id) - for Info and the checks."""
+    cat = get_catalog(get_settings())
+    return cat.public_list(), cat.default_id

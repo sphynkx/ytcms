@@ -223,6 +223,66 @@ Clean-up of "extra" speakers: a speaker is dropped if he talks less than `YTCMS_
 `YTCMS_DIARIZE_MIN_SPEAKER_RATIO` of all speech. When `num_speakers` is given nobody is dropped. The speaking time of every raw
 cluster (before the clean-up) is stored in the diarization meta as `raw_speaker_sec` - use it to see why speakers disappeared.
 
+### Diarization models
+
+Several speaker-embedding models can be installed side by side; the application gets the list from the service
+(Info label `diarization_models`, a JSON list; `diarization_default_model` is the default one) and can send the
+chosen id in the job option `diarize_model`. The clustering threshold depends on the model, so every model has its own
+parameters in **`config/diarization.json`**:
+
+```json
+{
+  "default": "nemo_en_titanet_small",
+  "models": {
+    "nemo_en_titanet_small": {"title": "TitaNet small (EN, fast)", "file": "nemo_en_titanet_small.onnx", "threshold": 0.7},
+    "campplus_zh_en": {"title": "CAM++ 3D-Speaker (ZH+EN)", "file": "3dspeaker_speech_campplus_sv_zh_en_16k-common_advanced.onnx",
+                       "threshold": 0.5, "min_speaker_ratio": 0.05}
+  }
+}
+```
+
+| field | meaning |
+|---|---|
+| key (`id`) | name used by the application; letters, digits, `_ . + -` |
+| `title` | text for the drop-down list (default: the id) |
+| `file` | plain file name inside `models/diarization/` (`YTCMS_DIARIZE_MODELS_DIR`), default `<id>.onnx` |
+| `threshold` | clustering threshold of this model (larger = fewer speakers) |
+| `min_speaker_ratio` | optional, replaces `YTCMS_DIARIZE_MIN_SPEAKER_RATIO` for this model |
+| `note` | free text for yourself |
+
+`install/get_diarization_models.sh` downloads the segmentation model and the standard set described in that file
+(`--list` shows it, or pass file names to download others). Only models whose file exists are offered.
+`.env` settings: `YTCMS_DIARIZE_EMB_MODEL` - the default model (an id; a path to a `.onnx` file still works),
+`YTCMS_DIARIZE_MODELS` - optional comma separated list of ids to offer (a subset and their order; default: all described),
+`YTCMS_DIARIZE_MODELS_FILE` - another JSON file. `YTCMS_DIARIZE_THRESHOLD` is only used for models that have no own `threshold`.
+
+**What happens when something does not match** - the service never fails because of this, it logs a warning (`journalctl -u ytcms | grep "diarization models"`) and falls back:
+
+| problem | result |
+|---|---|
+| JSON missing, broken or of a wrong structure | built-in list with the one default model |
+| a field of an entry is invalid (e.g. threshold is not a number) | the global value is used, the entry stays |
+| invalid id, or `file` with a path in it | that entry is skipped |
+| an id in `YTCMS_DIARIZE_MODELS` without an entry in the JSON | file `<id>.onnx` and the global threshold are used |
+| the model file is not on disk | the model is not offered |
+| the default model is unknown or not available | the first available model |
+| no model is available | diarization is reported as unavailable, captions are produced without speakers |
+| the application asks for an unknown model | the job is rejected with a message that lists the available ids |
+
+**Adding a model**
+1. Put a sherpa-onnx compatible speaker-embedding `.onnx` file into `models/diarization/`
+   (`install/get_diarization_models.sh FILE.onnx`, or copy it).
+2. Find its threshold on a recording with a known number of speakers:
+   `python install/diarize_probe.py video.webm --emb-model models/diarization/FILE.onnx --num-speakers 3`
+   (without `--num-speakers` it prints the number of speakers found for a range of thresholds; take the middle of the range that gives
+   the right number). `--all-models` runs every model of the catalog, `--model ID` one of them.
+3. Add an entry with `file` and `threshold` to `config/diarization.json`.
+4. Restart ytcms (the JSON is re-read when it changes, but a restart is the simplest check); look at the Info label with
+   `grpcurl -d '{}' host:9099 grpc.health.v1.Info/All`.
+
+The thresholds shipped in `config/diarization.json` are starting values: for every model the middle of the range that gave the right
+number of speakers on one 4-speaker test clip (Chinese speech). Check them on your own recordings (Russian) with the probe.
+
 ## Running on a remote host (behind nginx)
 
 ytcms can run outside the local network of the application. The application talks to it through an nginx

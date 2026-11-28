@@ -124,20 +124,31 @@ class JobQueue:
             audio_abs,
             num_speakers=opts.get("num_speakers"),
             threshold=opts.get("threshold"),
+            model=opts.get("diarize_model"),
             progress_cb=cb,
         )
+
+    @staticmethod
+    def _model_spec(opts: Optional[Dict[str, Any]]):
+        """Catalog entry of the embedding model of this job (None if it cannot be resolved)."""
+        try:
+            return get_diarizer().resolve_model((opts or {}).get("diarize_model"))
+        except Exception:
+            return None
 
     def _label(self, vtt_text: str, turns: List[Turn], opts: Optional[Dict[str, Any]] = None):
         try:
             exact = int((opts or {}).get("num_speakers") or 0)
         except (TypeError, ValueError):
             exact = 0
+        spec = self._model_spec(opts)
+        ratio = spec.min_speaker_ratio if (spec and spec.min_speaker_ratio is not None) else settings.diarize_min_speaker_ratio
         return label_vtt_text(
             vtt_text,
             turns,
             prefix=settings.diarize_class_prefix,
             min_speaker_sec=settings.diarize_min_speaker_sec,
-            min_speaker_ratio=settings.diarize_min_speaker_ratio,
+            min_speaker_ratio=ratio,
             max_speakers=settings.diarize_max_speakers,
             nearest_sec=settings.diarize_nearest_sec,
             exact_speakers=exact,
@@ -311,9 +322,11 @@ class JobQueue:
             if isinstance(meta, dict) and meta.get("hallucinations_removed") is not None:
                 meta_obj["hallucinations_removed"] = int(meta.get("hallucinations_removed") or 0)
             if want_diarize:
+                spec = self._model_spec(opts)
                 meta_obj["diarization"] = dict(dz_info, backend=settings.diarize_backend,
                                                class_prefix=settings.diarize_class_prefix,
-                                               threshold=opts.get("threshold") or settings.diarize_threshold)
+                                               model=spec.id if spec else (opts.get("diarize_model") or ""),
+                                               threshold=opts.get("threshold") or (spec.threshold if spec else settings.diarize_threshold))
             upload_bytes(address=out_address, tls=out_tls, token=out_token, rel_path=meta_rel_path, payload=json.dumps(meta_obj).encode("utf-8"), overwrite=True)
 
             storage.update_status(

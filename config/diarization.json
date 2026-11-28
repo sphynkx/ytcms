@@ -1,0 +1,29 @@
+{
+  "default": "nemo_en_titanet_small",
+  "models": {
+    "nemo_en_titanet_small": {
+      "title": "TitaNet small (EN, fast)",
+      "file": "nemo_en_titanet_small.onnx",
+      "threshold": 0.7,
+      "note": "the original default; stable on 0.6-0.8 on a 4-speaker test clip"
+    },
+    "nemo_en_titanet_large": {
+      "title": "TitaNet large (EN)",
+      "file": "nemo_en_titanet_large.onnx",
+      "threshold": 0.75,
+      "note": "bigger sibling of the small one; stable on 0.7-0.8 on a 4-speaker test clip"
+    },
+    "campplus_zh_en": {
+      "title": "CAM++ 3D-Speaker (ZH+EN)",
+      "file": "3dspeaker_speech_campplus_sv_zh_en_16k-common_advanced.onnx",
+      "threshold": 0.5,
+      "note": "trained on two languages; stable on 0.4-0.6 on a 4-speaker test clip"
+    },
+    "wespeaker_cam_lm": {
+      "title": "CAM++ WeSpeaker (EN, VoxCeleb)",
+      "file": "wespeaker_en_voxceleb_CAM++_LM.onnx",
+      "threshold": 0.35,
+      "note": "needs a much lower threshold than the others; stable on 0.3-0.4 on a 4-speaker test clip"
+    }
+  }
+}

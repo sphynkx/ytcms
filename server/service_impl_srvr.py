@@ -12,7 +12,7 @@ from jobs.storage import storage
 from proto import ytcms_pb2, ytcms_pb2_grpc
 
 from utils.ytstorage_client import remove as storage_remove
-from provider.diarization_prv import diarization_available
+from provider.diarization_prv import diarization_available, diarization_models
 
 settings = get_settings()
 logger = logging.getLogger("server")
@@ -49,6 +49,7 @@ def _has_dotdot(p: str) -> bool:
 #   allow_overwrite    bool   label mode: allow label_out_rel_path == label_vtt_rel_path
 #   num_speakers       int    exact number of speakers, if known
 #   threshold          float  clustering threshold override
+#   diarize_model      str    id of the embedding model (Info label "diarization_models"); default = the service default
 def _options_from_request(request: ytcms_pb2.SubmitJobRequest) -> Dict[str, Any]:
     if not request.HasField("options"):
         return {}
@@ -75,6 +76,8 @@ def _options_from_request(request: ytcms_pb2.SubmitJobRequest) -> Dict[str, Any]
         t = _parse_float(raw.get("threshold"), -1.0)
         if t > 0:
             out["threshold"] = t
+    if raw.get("diarize_model"):
+        out["diarize_model"] = str(raw["diarize_model"]).strip()
     return out
 
 
@@ -178,6 +181,13 @@ class CaptionsServiceImpl(ytcms_pb2_grpc.CaptionsServiceServicer):
             mode = opts.get("diarize_mode") or "transcribe"
             if mode not in ("transcribe", "label"):
                 return ytcms_pb2.JobAck(accepted=False, reused=False, message=f"unknown diarize_mode: {mode}")
+
+            if opts.get("diarize_model") and (opts.get("diarize") or mode == "label"):
+                ids = [m["id"] for m in diarization_models()[0]]
+                if opts["diarize_model"] not in ids:
+                    return ytcms_pb2.JobAck(
+                        accepted=False, reused=False,
+                        message=f"unknown diarization model: {opts['diarize_model']} (available: {', '.join(ids) or 'none'})")
 
             if mode == "label":
                 ok, why = diarization_available()
