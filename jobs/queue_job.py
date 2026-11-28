@@ -127,7 +127,11 @@ class JobQueue:
             progress_cb=cb,
         )
 
-    def _label(self, vtt_text: str, turns: List[Turn]):
+    def _label(self, vtt_text: str, turns: List[Turn], opts: Optional[Dict[str, Any]] = None):
+        try:
+            exact = int((opts or {}).get("num_speakers") or 0)
+        except (TypeError, ValueError):
+            exact = 0
         return label_vtt_text(
             vtt_text,
             turns,
@@ -136,6 +140,7 @@ class JobQueue:
             min_speaker_ratio=settings.diarize_min_speaker_ratio,
             max_speakers=settings.diarize_max_speakers,
             nearest_sec=settings.diarize_nearest_sec,
+            exact_speakers=exact,
         )
 
     # ------------------------------------------------------------------
@@ -231,9 +236,10 @@ class JobQueue:
                         logger.info(f"job_id={job_id}: backup written to {backup_rel}")
 
                 turns = self._run_diarization(job_id, audio_abs, opts, 5, 90)
-                vtt_payload, info = self._label(old_vtt, turns)
+                vtt_payload, info = self._label(old_vtt, turns, opts)
                 dz_info.update(diarized=info["speakers"] >= 2, speakers=info["speakers"], **{
-                    "cues": info["cues"], "cues_labelled": info["cues_labelled"], "raw_clusters": info["raw_clusters"]})
+                    "cues": info["cues"], "cues_labelled": info["cues_labelled"], "raw_clusters": info["raw_clusters"],
+                    "raw_speaker_sec": info["raw_speaker_sec"]})
                 meta = {"lang": lang_req}
                 storage.update_status(job_id, percent=95)
 
@@ -275,10 +281,11 @@ class JobQueue:
                     else:
                         try:
                             turns = self._run_diarization(job_id, audio_abs, opts, 80, 96)
-                            labelled, info = self._label(vtt_payload, turns)
+                            labelled, info = self._label(vtt_payload, turns, opts)
                             vtt_payload = labelled
                             dz_info.update(diarized=info["speakers"] >= 2, speakers=info["speakers"], **{
-                                "cues": info["cues"], "cues_labelled": info["cues_labelled"], "raw_clusters": info["raw_clusters"]})
+                                "cues": info["cues"], "cues_labelled": info["cues_labelled"], "raw_clusters": info["raw_clusters"],
+                    "raw_speaker_sec": info["raw_speaker_sec"]})
                         except Exception as e:
                             dz_info["error"] = str(e)[:300]
                             logger.error(f"job_id={job_id}: diarization failed, keeping plain captions: {e}")

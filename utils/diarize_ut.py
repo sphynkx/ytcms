@@ -193,11 +193,16 @@ def normalize_speakers(
     min_speaker_sec: float = 3.0,
     max_speakers: int = 8,
     min_speaker_ratio: float = 0.0,
+    exact_speakers: int = 0,
 ) -> List[Optional[int]]:
     """
     - drop speakers whose total speaking time (sum of their cue durations)
       is below `min_speaker_sec` or below `min_speaker_ratio` of all speech
-      (usually clustering noise: one person split into several "speakers" by intonation);
+      (usually clustering noise: one person split into several "speakers" by intonation).
+      `min_speaker_sec` is capped at 15% of all speech, otherwise in a short clip
+      a real speaker with one short phrase would always be thrown away.
+      If the user gave the exact number of speakers (`exact_speakers` > 0), nobody is dropped:
+      the number is a statement of fact, not a guess to be "corrected";
     - keep at most `max_speakers` of the most talkative ones;
     - cues left without a speaker inherit the previous cue's speaker
       (or the next one at the very beginning);
@@ -211,7 +216,11 @@ def normalize_speakers(
             total[spk] = total.get(spk, 0.0) + max(0.0, dur)
 
     all_sec = sum(total.values())
-    need = max(float(min_speaker_sec), float(min_speaker_ratio) * all_sec)
+    if int(exact_speakers) > 0:
+        need = 0.0
+        max_speakers = max(int(max_speakers), int(exact_speakers))
+    else:
+        need = max(min(float(min_speaker_sec), 0.15 * all_sec), float(min_speaker_ratio) * all_sec)
     keep = [s for s, t in total.items() if t >= need]
     keep.sort(key=lambda s: -total[s])
     keep = set(keep[: max(1, int(max_speakers))])
@@ -259,6 +268,7 @@ def label_vtt_text(
     max_speakers: int = 8,
     nearest_sec: float = 1.5,
     min_speaker_ratio: float = 0.0,
+    exact_speakers: int = 0,
 ) -> Tuple[str, Dict[str, object]]:
     """
     Label every cue of `vtt_text` with the speaker taken from `turns`.
@@ -278,7 +288,14 @@ def label_vtt_text(
         min_speaker_sec=min_speaker_sec,
         max_speakers=max_speakers,
         min_speaker_ratio=min_speaker_ratio,
+        exact_speakers=exact_speakers,
     )
+
+    # speaking time per raw cluster BEFORE the clean-up (for calibration), longest first
+    raw_sec: Dict[int, float] = {}
+    for spk, b in zip(assigned, cues):
+        if spk is not None:
+            raw_sec[spk] = raw_sec.get(spk, 0.0) + max(0.0, b.end - b.start)
 
     n_spk = len({x for x in labels if x is not None})
     if n_spk >= 2:
@@ -291,5 +308,6 @@ def label_vtt_text(
         "cues": len(cues),
         "cues_labelled": sum(1 for x in labels if x is not None) if n_spk >= 2 else 0,
         "raw_clusters": len({s for s in assigned if s is not None}),
+        "raw_speaker_sec": sorted((round(v, 1) for v in raw_sec.values()), reverse=True),
     }
     return render_vtt(doc), info

@@ -218,6 +218,11 @@ raise `YTCMS_DIARIZE_MIN_SPEAKER_RATIO` (speakers who talk less than this share 
 speaker) or pass the exact number of speakers in the job (`num_speakers`) - the most reliable way when it is known.
 Use `install/diarize_probe.py` to compare thresholds and embedding models on a real recording.
 
+Clean-up of "extra" speakers: a speaker is dropped if he talks less than `YTCMS_DIARIZE_MIN_SPEAKER_SEC` (but not more than
+15% of all speech, so that a short clip with a short reply of a real second speaker keeps both) or less than
+`YTCMS_DIARIZE_MIN_SPEAKER_RATIO` of all speech. When `num_speakers` is given nobody is dropped. The speaking time of every raw
+cluster (before the clean-up) is stored in the diarization meta as `raw_speaker_sec` - use it to see why speakers disappeared.
+
 ## Running on a remote host (behind nginx)
 
 ytcms can run outside the local network of the application. The application talks to it through an nginx
