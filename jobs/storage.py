@@ -1,4 +1,6 @@
+import hashlib
 import json
+import logging
 import time
 import redis
 from typing import Any, Optional, Dict
@@ -6,6 +8,10 @@ from typing import Any, Optional, Dict
 from config import get_settings
 
 settings = get_settings()
+logger = logging.getLogger("storage")
+
+_ACTIVE = ("QUEUED", "PROCESSING", "RUNNING")
+_IDEM_TTL_SEC = 7 * 24 * 3600
 
 
 class Storage:
@@ -73,8 +79,42 @@ class Storage:
         }
 
         self.r.hset(self._job_key(job_id), mapping=job_data)
+        if idempotency_key:
+            self.r.set(self._idem_key(idempotency_key), job_id, ex=_IDEM_TTL_SEC)
         self.r.rpush(settings.redis_queue_key, job_id)
         self.publish_status(job_id, video_id, "QUEUED", percent=-1)
+
+    @staticmethod
+    def _idem_key(idem: str) -> str:
+        # not under the job prefix: scanning the jobs must not meet these keys
+        return "ytcms:idem:" + hashlib.sha1(idem.encode("utf-8")).hexdigest()
+
+    def find_active_by_idem(self, idem: str) -> Optional[str]:
+        """Job id of a job with this idempotency key that is still queued or running, else None.
+        A finished job is not returned: the same request after it means "do it again"."""
+        if not idem:
+            return None
+        job_id = self.r.get(self._idem_key(idem))
+        if not job_id:
+            return None
+        st = self.r.hget(self._job_key(job_id), "status")
+        return job_id if st in _ACTIVE else None
+
+    def interrupt_orphans(self) -> int:
+        """At the start of the service nothing can be running: a job that is still PROCESSING lost its worker
+        (the service was killed, e.g. out of memory). Without this it stays "running" forever."""
+        n = 0
+        for key in self.r.scan_iter(match=settings.redis_job_prefix + "*", count=200):
+            try:
+                if self.r.hget(key, "status") in ("PROCESSING", "RUNNING"):
+                    job_id = key[len(settings.redis_job_prefix):]
+                    self.update_status(job_id, status="ERROR", error_msg="interrupted: the service was restarted")
+                    n += 1
+            except redis.RedisError:
+                continue
+        if n:
+            logger.warning("%d job(s) that were running when the service stopped are marked as failed", n)
+        return n
 
     def get_job_info(self, job_id: str) -> dict:
         return self.r.hgetall(self._job_key(job_id))

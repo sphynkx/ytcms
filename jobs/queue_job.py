@@ -75,6 +75,11 @@ class JobQueue:
 
     async def start_workers(self):
         await self.init()
+        try:
+            from jobs.storage import storage as _st
+            _st.interrupt_orphans()
+        except Exception:
+            logger.exception("cannot check the jobs interrupted by the previous run")
 
         self.running = True
         for i in range(settings.worker_concurrency):

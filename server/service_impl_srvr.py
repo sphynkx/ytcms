@@ -1,5 +1,6 @@
 import json
 import logging
+import threading
 import time
 import uuid
 from typing import Any, Dict
@@ -137,11 +138,15 @@ def _job_status_from_job(job_id: str, job_info: Dict[str, Any]) -> ytcms_pb2.Job
     return st
 
 
+_SUBMIT_LOCK = threading.Lock()      # "is there such a job already" + "create it" must not interleave
+
+
 class CaptionsServiceImpl(ytcms_pb2_grpc.CaptionsServiceServicer):
     def __init__(self, queue):
         self.queue = queue
 
     def SubmitJob(self, request: ytcms_pb2.SubmitJobRequest, context) -> ytcms_pb2.JobAck:
+        locked = False
         try:
             video_id = (request.video_id or "").strip()
             if not video_id:
@@ -210,6 +215,15 @@ class CaptionsServiceImpl(ytcms_pb2_grpc.CaptionsServiceServicer):
                 # in-place labelling must not clobber the Whisper meta (model, language) of the same captions
                 meta_rel = f"{stem}.diarization.json" if label_out == label_in else f"{stem}.meta.json"
 
+            _SUBMIT_LOCK.acquire()
+            locked = True
+            # the same idempotency key while that job is queued or running = the same request: join it, do not queue
+            # one more (they would all write the same captions.vtt)
+            existing = storage.find_active_by_idem(idem) if idem else None
+            if existing:
+                logger.info(f"SubmitJob reused job_id={existing} video_id={video_id} idempotency_key={idem}")
+                return ytcms_pb2.JobAck(job_id=existing, accepted=True, reused=True, message="reused")
+
             job_id = uuid.uuid4().hex
 
             storage.create_job_v2(
@@ -246,6 +260,9 @@ class CaptionsServiceImpl(ytcms_pb2_grpc.CaptionsServiceServicer):
             context.set_code(grpc.StatusCode.INTERNAL)
             context.set_details(str(e))
             return ytcms_pb2.JobAck(accepted=False, reused=False, message=str(e))
+        finally:
+            if locked:
+                _SUBMIT_LOCK.release()
 
     def GetStatus(self, request: ytcms_pb2.GetStatusRequest, context) -> ytcms_pb2.GetStatusReply:
         job_id = (request.job_id or "").strip()
