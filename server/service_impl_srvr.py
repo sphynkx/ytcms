@@ -335,13 +335,19 @@ class CaptionsServiceImpl(ytcms_pb2_grpc.CaptionsServiceServicer):
 
             captions_dir = _join_rel(storage_rel, "captions")
 
-            storage_remove(
-                address=request.storage.address,
-                tls=bool(request.storage.tls),
-                token=(request.storage.token or ""),
-                rel_path=captions_dir,
-                recursive=True,
-            )
+            try:
+                storage_remove(
+                    address=request.storage.address,
+                    tls=bool(request.storage.tls),
+                    token=(request.storage.token or ""),
+                    rel_path=captions_dir,
+                    recursive=True,
+                )
+            except grpc.RpcError as e:
+                # nothing to delete (the folder is already gone, e.g. after a failed job) is not an error
+                if e.code() != grpc.StatusCode.NOT_FOUND:
+                    raise
+                logger.info(f"DeleteCaptions: nothing to delete storage_rel={storage_rel}")
 
             logger.info(f"DeleteCaptions ok storage_rel={storage_rel}")
             return ytcms_pb2.DeleteCaptionsReply(ok=True, message="deleted")

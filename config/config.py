@@ -88,6 +88,13 @@ class Settings:
         self.suppress_blank = _parse_bool(os.getenv("YTCMS_SUPPRESS_BLANK", "false"), False)
         self.initial_prompt = os.getenv("YTCMS_INITIAL_PROMPT", "").strip()
 
+        # Long media: transcribe in pieces of this many MINUTES (0 = off, the whole file at once, as before).
+        # faster-whisper keeps the whole decoded audio in memory (about 0.6 GB per 2.5 hours, several copies at peak),
+        # so a long video can be killed by the OOM killer on a small machine. Pieces are cut with a small overlap
+        # and every phrase is taken from the piece it is in the middle of. Only media longer than 1.25 pieces is cut.
+        self.long_chunk_min = max(0, int(os.getenv("YTCMS_LONG_CHUNK_MIN", "0")))
+        self.long_overlap_sec = max(0.0, float(os.getenv("YTCMS_LONG_OVERLAP_SEC", "4")))
+
         # Mixed-language mode (chunk-based)
         # Chunk size in seconds for mixed mode
         self.mixed_chunk_sec = int(os.getenv("YTCMS_MIXED_CHUNK_SEC", "30"))

@@ -5,6 +5,7 @@ import os
 import re
 import subprocess
 import tempfile
+import types
 from typing import Any, Dict, List, Tuple, Optional, Callable
 from faster_whisper import WhisperModel
 from config import get_settings
@@ -671,6 +672,67 @@ class FasterWhisperProvider:
                 pass
 
     # -------- single pass mode --------
+    def _transcribe_long(self, media_path: str, lang: Optional[str], task: str,
+                         progress_cb: Optional[Callable[[float], None]], settings,
+                         total_dur: float, chunk_sec: int):
+        """
+        Long media in pieces of chunk_sec (see YTCMS_LONG_CHUNK_MIN): only one piece is decoded at a time.
+        A piece is cut with the overlap on both sides; a phrase belongs to the piece that contains its middle.
+        Returns (segments, words_map, duration, detected_language).
+        """
+        overlap = max(0.0, float(getattr(settings, "long_overlap_sec", 4.0) or 0.0))
+        starts: List[float] = []
+        s0 = 0.0
+        while s0 < total_dur - 0.5:
+            starts.append(s0)
+            s0 += chunk_sec
+        print(f"[ytcms] Long media: {total_dur:.0f}s in {len(starts)} piece(s) of {chunk_sec}s, overlap={overlap:.1f}s")
+        raw_segs: List[Dict[str, Any]] = []
+        words_map: Dict[int, List[Dict[str, Any]]] = {}
+        use_lang = lang
+        lang_det: Optional[str] = None
+        tmp_dir = tempfile.mkdtemp(prefix="ytcms_long_")
+        try:
+            for i, start in enumerate(starts):
+                end = min(total_dur, start + chunk_sec)
+                wav = os.path.join(tmp_dir, "piece.wav")
+                lookbehind = overlap if i > 0 else 0.0
+                tail = overlap if end < total_dur else 0.0
+                ok, real_start = _ffmpeg_extract_wav_chunk(media_path, start, (end - start) + tail, wav, lookbehind=lookbehind)
+                if not ok:
+                    raise RuntimeError(f"cannot cut the audio piece {i + 1}/{len(starts)} ({start:.0f}s-{end:.0f}s)")
+                seg_iter, info = self._transcribe_call(audio_path=wav, lang=use_lang, task=task, settings=settings, want_words=True)
+                if lang_det is None:
+                    lang_det = getattr(info, "language", None)
+                    if (use_lang in (None, "", "auto")) and lang_det:
+                        use_lang = lang_det          # the same language for all pieces
+                kept = 0
+                for seg in seg_iter:
+                    a, b = float(seg.start) + real_start, float(seg.end) + real_start
+                    if not (start <= (a + b) / 2.0 < end or (i == len(starts) - 1 and (a + b) / 2.0 >= start)):
+                        continue
+                    idx = len(raw_segs)
+                    raw_segs.append(_seg_dict(seg, a, b))
+                    wlist = self._collect_words(seg, real_start)
+                    if wlist:
+                        words_map[idx] = wlist
+                    kept += 1
+                try:
+                    os.remove(wav)
+                except OSError:
+                    pass
+                print(f"[ytcms] Long media: piece {i + 1}/{len(starts)} done, {kept} segment(s), total {len(raw_segs)}")
+                if progress_cb:
+                    _safe_progress(progress_cb, min(0.9, 0.05 + 0.85 * (end / total_dur)))
+        finally:
+            try:
+                for fn in os.listdir(tmp_dir):
+                    os.remove(os.path.join(tmp_dir, fn))
+                os.rmdir(tmp_dir)
+            except OSError:
+                pass
+        return raw_segs, words_map, total_dur, lang_det
+
     async def transcribe(
         self,
         video_path: str,
@@ -692,35 +754,42 @@ class FasterWhisperProvider:
                 if progress_cb: _safe_progress(progress_cb, 0.9)
                 return segs, meta
 
-            seg_iter, info = self._transcribe_call(
-                audio_path=video_path,
-                lang=lang,
-                task=task,
-                settings=settings,
-                want_words=True,
-            )
-            duration = float(getattr(info, "duration", 0.0) or 0.0)
-            print(f"[ytcms] Transcribe info duration={duration:.3f} lang_detected={getattr(info,'language',None)}")
-
+            chunk_sec = int(getattr(settings, "long_chunk_min", 0) or 0) * 60
+            total_dur = _ffprobe_duration_sec(video_path) if chunk_sec > 0 else 0.0
             raw_segs: List[Dict[str, Any]] = []
             words_map: Dict[int, List[Dict[str, Any]]] = {}
-            for idx, seg in enumerate(seg_iter):
-                raw_segs.append(_seg_dict(seg, float(seg.start), float(seg.end)))
-                wlist = self._collect_words(seg, 0.0)
-                if wlist:
-                    words_map[idx] = wlist
-                if len(raw_segs) <= 3 or len(raw_segs) % 25 == 0:
-                    print(f"[ytcms] seg#{len(raw_segs)} {seg.start:.2f}->{seg.end:.2f} text='{seg.text[:80].strip()}'")
-                if progress_cb:
-                    if duration > 0:
-                        frac = min(max(float(seg.end) / duration, 0.0), 1.0)
-                        p = 0.05 + 0.85 * frac
-                    else:
-                        assumed = float(getattr(settings, "progress_assumed_max_segs", 20) or 20)
-                        p = 0.05 + 0.85 * (len(raw_segs) / assumed)
-                    p = min(p, 0.9)
-                    print(f"[ytcms] Progress p={_fmt_pct(p)}")
-                    _safe_progress(progress_cb, p)
+            if chunk_sec > 0 and total_dur > chunk_sec * 1.25:
+                raw_segs, words_map, duration, lang_det = self._transcribe_long(
+                    video_path, lang, task, progress_cb, settings, total_dur, chunk_sec)
+                info = types.SimpleNamespace(duration=duration, language=lang_det)
+            else:
+                seg_iter, info = self._transcribe_call(
+                    audio_path=video_path,
+                    lang=lang,
+                    task=task,
+                    settings=settings,
+                    want_words=True,
+                )
+                duration = float(getattr(info, "duration", 0.0) or 0.0)
+                print(f"[ytcms] Transcribe info duration={duration:.3f} lang_detected={getattr(info,'language',None)}")
+
+                for idx, seg in enumerate(seg_iter):
+                    raw_segs.append(_seg_dict(seg, float(seg.start), float(seg.end)))
+                    wlist = self._collect_words(seg, 0.0)
+                    if wlist:
+                        words_map[idx] = wlist
+                    if len(raw_segs) <= 3 or len(raw_segs) % 25 == 0:
+                        print(f"[ytcms] seg#{len(raw_segs)} {seg.start:.2f}->{seg.end:.2f} text='{seg.text[:80].strip()}'")
+                    if progress_cb:
+                        if duration > 0:
+                            frac = min(max(float(seg.end) / duration, 0.0), 1.0)
+                            p = 0.05 + 0.85 * frac
+                        else:
+                            assumed = float(getattr(settings, "progress_assumed_max_segs", 20) or 20)
+                            p = 0.05 + 0.85 * (len(raw_segs) / assumed)
+                        p = min(p, 0.9)
+                        print(f"[ytcms] Progress p={_fmt_pct(p)}")
+                        _safe_progress(progress_cb, p)
 
             if progress_cb:
                 _safe_progress(progress_cb, 0.9)

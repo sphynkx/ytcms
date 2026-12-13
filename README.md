@@ -47,6 +47,10 @@ YTCMS_PROGRESS_ASSUMED_MAX_SEGS=20
 YTCMS_CONDITION_ON_PREVIOUS_TEXT=false
 YTCMS_SUPPRESS_BLANK=true
 
+# Long media (2+ hours) on a small machine: transcribe in pieces of N minutes so the whole audio is not held in memory (0 = off)
+#YTCMS_LONG_CHUNK_MIN=20
+#YTCMS_LONG_OVERLAP_SEC=4
+
 # Mixed-language mode
 ##YTCMS_INITIAL_PROMPT="Transcribe the following audio in its spoken language. Do not translate."
 YTCMS_MIXED_CHUNK_SEC=30
