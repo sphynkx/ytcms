@@ -157,11 +157,16 @@ Single settings can also be given per job: `cond_prev`, `vad`, `temperature` (nu
 only, "Продолжение следует" style phrases for segments Whisper marks as non-speech).
 
 **Normalization** (`diarize_mode=normalize`; YurTube: *Normalize* in the WebVTT editor). Works on existing captions,
-no Whisper. Marks at the beginning of the cue text:
+no Whisper. A marker goes at the end of the timing line (where WebVTT cue settings go, players ignore an unknown
+setting, so a forgotten marker breaks nothing) or at the very start of the text:
 
-    + text        new text, its times are ignored (only the order in the file counts)
-    - text        the correct text instead of the damaged one, the old times are only a hint
-    +[2] text     the same with speaker 2 (-[2] too); otherwise the speaker of the neighbouring cue
+    00:00:10.000 --> 00:00:12.000 +     new text, its times are ignored (only the order in the file counts)
+    00:00:10.000 --> 00:00:12.000 -     the text is the correct one, the old times are only a hint
+    ... +2   ... -2                     the same with speaker 2; otherwise the speaker of the neighbouring cue
+    ++ text   -- text   ++[2] text      the same markers at the start of the text
+
+A single "-" or "+" at the start of a text is a dialogue dash, not a marker. Cue ids and cue settings of the
+captions are not kept by the normalization.
 
 A run of such cues is placed between the previous and the next normal cue: pauses are found in the audio (energy
 detector, no models) and the text is spread over the speech time, the breaks snapped to pauses. A normal cue whose

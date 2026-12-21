@@ -1,14 +1,19 @@
 """
 Normalization of hand-edited WebVTT captions: place text on the time axis and split it into short cues.
 
-Editing syntax (the first characters of the cue text, after an optional speaker wrapper):
+Editing syntax. A marker goes at the END OF THE TIMING LINE (after the times, where WebVTT allows cue
+settings; players ignore an unknown setting, so a forgotten marker breaks nothing) or, alternatively, at the very
+start of the cue text:
 
-    <plain cue>        a normal cue: its times are trusted (anchor), the text is kept;
-    + text             NEW text, no times needed (the cue's own times are ignored, only the ORDER in the
-                       file counts): it fills the space between the neighbouring anchors;
-    - text             REPLACEMENT: the text after the "-" is the correct one; the old range of the cue is
-                       only a hint, the final times are found again;
-    +[2] text          like "+", the speaker is 2 (the cue gets the class spk2); same for "-[2]".
+    <no marker>        a normal cue: its times are trusted (anchor), the text is kept;
+    ... --> ... +      NEW text, no times needed (the times of the cue are ignored, only the ORDER in the file
+                       counts): it fills the space between the neighbouring anchors;
+    ... --> ... -      REPLACEMENT: the text of the cue is the correct one; the old range of the cue is only
+                       a hint, the final times are found again;
+    ... --> ... +2     like "+", the speaker is 2 (the cue gets the class spk2); same for "-2";
+    ++ text, -- text,  the same markers at the start of the text (++[2] text, --[2] text with a speaker).
+
+A single "-" or "+" at the start of the text is NOT a marker (it is a dialogue dash).
 
 Besides, a plain cue whose text cannot be said in its range (more than `soft_cps` characters per
 second) is treated as "-" automatically: that is what a long text pasted into a short cue looks like.
@@ -34,7 +39,9 @@ _TAG = re.compile(r"<[^<>]*>")
 _TOKEN = re.compile(r"<[^<>]*>|\s+|[^\s<]+|<")
 _OPEN = re.compile(r"^<([A-Za-z][A-Za-z0-9]*)(?:[\s.][^<>]*)?>$")
 _CLOSE = re.compile(r"^</([A-Za-z][A-Za-z0-9]*)\s*>$")
-_MARK = re.compile(r"^\s*([+\-−])(?:\[(\d{1,2})\])?(?:\s+|(?=<)|$)")
+_MARK = re.compile(r"^\s*(\+\+|--)(?:\[(\d{1,2})\])?(?:\s+|(?=<)|$)")
+_TIMING_MARK = re.compile(r"^([+\-])(\d{1,2})?$")
+_TIMING_LINE = re.compile(r"-->\s*\S+(.*)$")
 _WRAP = re.compile(r"^<c\.([A-Za-z]+)(\d+)>(.*)</c>$", re.S)
 _TS_TAG = re.compile(r"^<\d+:\d{2}[:.]")
 # words that should not end a cue (prepositions, conjunctions, particles), Russian and English
@@ -110,10 +117,22 @@ def _split_marker(payload: str, prefix: str) -> Tuple[Optional[int], str, str, O
     mk = _MARK.match(s)
     marker, mspk = "", None
     if mk:
-        marker = "+" if mk.group(1) == "+" else "-"
+        marker = "+" if mk.group(1) == "++" else "-"
         mspk = int(mk.group(2)) if mk.group(2) else None
         s = s[mk.end():]
     return spk, marker, s, mspk, wrapped
+
+
+def _timing_marker(timing: str) -> Tuple[str, Optional[int]]:
+    """Marker among the cue settings at the end of the timing line: ('+' | '-' | '', speaker)."""
+    m = _TIMING_LINE.search(timing or "")
+    if not m:
+        return "", None
+    for tok in m.group(1).split():
+        t = _TIMING_MARK.match(tok)
+        if t:
+            return t.group(1), (int(t.group(2)) if t.group(2) else None)
+    return "", None
 
 
 def _one_line(s: str) -> str:
@@ -331,6 +350,9 @@ def _classify(doc_cues: List[Block], p: Params, rep: Report) -> List[Item]:
     items: List[Item] = []
     for b in doc_cues:
         wspk, marker, text, mspk, _wrapped = _split_marker(b.payload, p.prefix)
+        tmark, tspk = _timing_marker(b.timing)
+        if tmark:                       # the marker next to the times wins over one in the text
+            marker, mspk = tmark, (tspk if tspk is not None else mspk)
         text = _one_line(text)
         spk = mspk if mspk is not None else wspk
         kind = "plain"

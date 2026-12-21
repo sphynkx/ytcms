@@ -53,7 +53,7 @@ def test_plus_cue_is_placed_in_the_gap_on_speech(tmp_path):
     vtt = (
         "WEBVTT\n\n"
         "00:00:01.000 --> 00:00:04.000\nПервая реплика.\n\n"
-        "00:00:00.000 --> 00:00:00.500\n+ Пропущенная фраза которую вписали руками.\n\n"
+        "00:00:00.000 --> 00:00:00.500 +\nПропущенная фраза которую вписали руками.\n\n"
         "00:00:20.000 --> 00:00:23.000\nТретья реплика.\n"
     )
     out, rep = normalize_vtt(vtt, WavFile(str(p)), Params())
@@ -72,7 +72,7 @@ def test_minus_replaces_and_keeps_speaker_and_splits(tmp_path):
     vtt = (
         "WEBVTT\n\n"
         "00:00:01.000 --> 00:00:04.000\n<c.spk1>Первая реплика.</c>\n\n"
-        f"00:00:06.000 --> 00:00:09.000\n<c.spk2>- {long_text}</c>\n\n"
+        f"00:00:06.000 --> 00:00:09.000 -2\n<c.spk2>{long_text}</c>\n\n"
         "00:00:20.000 --> 00:00:23.000\n<c.spk1>Третья реплика.</c>\n"
     )
     out, rep = normalize_vtt(vtt, WavFile(str(p)), Params(max_chars=60))
@@ -113,7 +113,7 @@ def test_plain_cues_untouched():
 def test_plus_without_audio_and_with_inline_tags():
     vtt = (
         "WEBVTT\n\n00:00:01.000 --> 00:00:03.000\nA.\n\n"
-        "00:00:00.000 --> 00:00:01.000\n+[2] <i>Вставка с курсивом, которая не должна потерять теги при переносе, правда же?</i>\n\n"
+        "00:00:00.000 --> 00:00:01.000\n++[2] <i>Вставка с курсивом, которая не должна потерять теги при переносе, правда же?</i>\n\n"
         "00:00:20.000 --> 00:00:22.000\nB.\n"
     )
     out, rep = normalize_vtt(vtt, None, Params(max_chars=40))
@@ -122,3 +122,26 @@ def test_plus_without_audio_and_with_inline_tags():
     assert len(ins) >= 2
     for c in ins:
         assert c.payload.startswith("<c.spk2>") and c.payload.count("<i>") == c.payload.count("</i>")
+
+
+def test_text_markers_and_dialogue_dash_is_not_a_marker():
+    vtt = (
+        "WEBVTT\n\n00:00:01.000 --> 00:00:03.000\n- Привет!\n\n"
+        "00:00:04.000 --> 00:00:06.000\n+ Плюс в тексте тоже не маркер\n\n"
+        "00:00:07.000 --> 00:00:09.000\n-- Заменить текст\n\n"
+        "00:00:20.000 --> 00:00:22.000\nКонец.\n"
+    )
+    out, rep = normalize_vtt(vtt, None, Params())
+    cues = parse_vtt(out).cues()
+    assert rep.plus == 0 and rep.minus == 1
+    assert cues[0].payload == "- Привет!" and cues[1].payload.startswith("+ Плюс")
+    assert cues[2].payload == "Заменить текст"
+
+
+def test_timing_marker_is_harmless_when_junk_and_removed_on_output():
+    vtt = (
+        "WEBVTT\n\n00:00:01.000 --> 00:00:03.000 line:90% align:start\nОбычная.\n\n"
+        "00:00:04.000 --> 00:00:05.000 +\nНовая.\n\n00:00:20.000 --> 00:00:22.000\nКонец.\n"
+    )
+    out, rep = normalize_vtt(vtt, None, Params())
+    assert rep.plus == 1 and "+" not in out.replace("-->", "")
