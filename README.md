@@ -133,6 +133,44 @@ The phrases are regular expressions in `config/hallucinations.txt` (sections `[c
 phantom line, add it there and restart the service. The number of removed items is written to the captions meta file as `hallucinations_removed`, details go to the log.
 The filter works at generation time; captions that already exist (and the label mode) are never modified.
 
+## Poor audio: recognition profile, gap pass, normalization of hand-edited captions
+
+**Profile "hard"** (job option `asr_profile=hard`; YurTube: *Recognition: Poor audio* in the generation form).
+Whisper on a distant microphone loses speech, and after one weak window it often drifts into lower case without
+punctuation and skips minutes. The profile switches on:
+
+- no text carry-over between windows (`condition_on_previous_text=false`; `YTCMS_HARD_CONDITION_ON_PREVIOUS_TEXT`);
+- temperature retries `0,0.2,...,1.0` (`YTCMS_HARD_TEMPERATURE`): a window that fails the compression-ratio /
+  log-prob checks is decoded again, instead of being kept as it is;
+- clean-up of the recognition copy of the audio (`YTCMS_ENHANCE_FILTER`, an ffmpeg `-af` chain: high-pass, noise
+  reduction, level normalization). Diarization keeps using the original audio;
+- a second pass over the gaps: a pause between two captions longer than `YTCMS_GAP_MIN_SEC` (4 s) that still has
+  speech-like sound is decoded again with permissive settings. What comes back must pass strict checks
+  (`YTCMS_GAP_MAX_NSP`, `YTCMS_GAP_MIN_LOGPROB`, no repeat of the neighbouring captions, no impossible speech rate,
+  hallucination filter) - a gap is better than a phantom line.
+
+Single settings can also be given per job: `cond_prev`, `vad`, `temperature` (number or list), `denoise`,
+`fill_gaps`. `YTCMS_TEMPERATURE` accepts a comma separated list for all jobs (default `0.0` = no retries, as before).
+
+**Hallucination filter.** `utils/hallucination_ut.py` has a built-in list that is always added to
+`config/hallucinations.txt` (variants like "Дима Торжок", other verbs and word orders, credit lines with a name
+only, "Продолжение следует" style phrases for segments Whisper marks as non-speech).
+
+**Normalization** (`diarize_mode=normalize`; YurTube: *Normalize* in the WebVTT editor). Works on existing captions,
+no Whisper. Marks at the beginning of the cue text:
+
+    + text        new text, its times are ignored (only the order in the file counts)
+    - text        the correct text instead of the damaged one, the old times are only a hint
+    +[2] text     the same with speaker 2 (-[2] too); otherwise the speaker of the neighbouring cue
+
+A run of such cues is placed between the previous and the next normal cue: pauses are found in the audio (energy
+detector, no models) and the text is spread over the speech time, the breaks snapped to pauses. A normal cue whose
+text cannot be said in its range (> 28 chars/s) is treated as "-". Long cues are split into pieces of at most
+`YTCMS_NORM_MAX_CHARS` (84) characters, on sentence ends, then commas, avoiding a cue that ends with a preposition;
+inline tags (`<b>`, `<font ...>`, ...) are closed and reopened at the break, `<c.spkN>` wrappers are kept.
+Overlaps are removed, tiny fragments merged. The version before the run is saved as `<name>.prenorm.vtt`; the report
+(counts, places to check) is in `<name>.normalize.json`.
+
 ## Run via docker
 As above:
 ```bash

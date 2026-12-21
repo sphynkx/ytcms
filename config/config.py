@@ -23,6 +23,16 @@ def _resolve_path(p: str) -> str:
     return str(_SERVICE_DIR / p)
 
 
+def _parse_temperature(val: str, default):
+    try:
+        vals = [float(x) for x in str(val).replace(";", ",").split(",") if x.strip() != ""]
+    except ValueError:
+        return default
+    if not vals:
+        return default
+    return vals[0] if len(vals) == 1 else tuple(vals)
+
+
 def _parse_bool(val: str, default: bool) -> bool:
     if val is None:
         return default
@@ -72,11 +82,35 @@ class Settings:
         # Transcribe params
         self.beam_size = int(os.getenv("YTCMS_BEAM_SIZE", "5"))
         self.vad_filter = _parse_bool(os.getenv("YTCMS_VAD_FILTER", "false"), False)
-        self.temperature = float(os.getenv("YTCMS_TEMPERATURE", "0.0"))
+        # One number (0.0 = no retries, the old behaviour) or a comma separated list "0,0.2,0.4,0.6,0.8,1.0":
+        # a segment that fails the compression-ratio / log-prob checks is decoded again at the next temperature.
+        self.temperature = _parse_temperature(os.getenv("YTCMS_TEMPERATURE", "0.0"), 0.0)
         self.compression_ratio_threshold = float(os.getenv("YTCMS_COMPRESSION_RATIO_THRESHOLD", "2.4"))
         self.log_prob_threshold = float(os.getenv("YTCMS_LOG_PROB_THRESHOLD", "-1.0"))
         self.no_speech_threshold = float(os.getenv("YTCMS_NO_SPEECH_THRESHOLD", "0.6"))
         self.patience = int(os.getenv("YTCMS_PATIENCE", "1"))
+
+        # --- "hard audio" profile (job option asr_profile="hard", see jobs/queue_job.py) ---
+        # Poor recordings (distant microphone, room noise): Whisper loses speech, drifts into lower case without
+        # punctuation and skips minutes. The profile switches on: no text carry-over between windows, temperature
+        # retries, audio clean-up before recognition, a second pass over the gaps.
+        self.hard_temperature = _parse_temperature(os.getenv("YTCMS_HARD_TEMPERATURE", "0,0.2,0.4,0.6,0.8,1.0"), (0.0, 0.2, 0.4, 0.6, 0.8, 1.0))
+        self.hard_condition_on_previous_text = _parse_bool(os.getenv("YTCMS_HARD_CONDITION_ON_PREVIOUS_TEXT", "false"), False)
+        # ffmpeg audio filter chain used for the recognition copy of the audio (diarization keeps the original audio)
+        self.enhance_filter = os.getenv(
+            "YTCMS_ENHANCE_FILTER",
+            "highpass=f=70,lowpass=f=7800,afftdn=nr=10:nf=-28,dynaudnorm=f=250:g=13:p=0.95").strip()
+        # Second pass over the gaps: a pause between two captions longer than this is decoded again with permissive
+        # settings (0 = never). Decoded text is dropped when it looks like a hallucination (see utils/gapfill_ut.py).
+        self.gap_min_sec = max(0.0, float(os.getenv("YTCMS_GAP_MIN_SEC", "4.0")))
+        self.gap_min_speech_sec = max(0.0, float(os.getenv("YTCMS_GAP_MIN_SPEECH_SEC", "1.0")))
+        self.gap_max_nsp = float(os.getenv("YTCMS_GAP_MAX_NSP", "0.85"))
+        self.gap_min_logprob = float(os.getenv("YTCMS_GAP_MIN_LOGPROB", "-1.6"))
+
+        # --- normalization of hand-edited captions (mode "normalize") ---
+        self.norm_max_chars = max(20, int(os.getenv("YTCMS_NORM_MAX_CHARS", "84")))
+        self.norm_max_sec = max(1.0, float(os.getenv("YTCMS_NORM_MAX_SEC", "6.0")))
+        self.norm_min_sec = max(0.2, float(os.getenv("YTCMS_NORM_MIN_SEC", "1.0")))
 
         # Progress euristics when duration == 0
         self.progress_assumed_max_segs = int(os.getenv("YTCMS_PROGRESS_ASSUMED_MAX_SEGS", "20"))

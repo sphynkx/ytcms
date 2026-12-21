@@ -43,6 +43,12 @@ def _seg_dict(seg, start: float, end: float) -> Dict[str, Any]:
             d["nsp"] = float(nsp)
         except Exception:
             pass
+    lp = getattr(seg, "avg_logprob", None)
+    if lp is not None:
+        try:
+            d["lp"] = float(lp)
+        except Exception:
+            pass
     return d
 
 def _fmt_pct(x: float) -> str:
@@ -262,6 +268,23 @@ class _LID:
         except Exception:
             return ("unknown", 0.0)
 
+def _effective_settings(base, asr_opts: Optional[Dict[str, Any]]):
+    """Service settings with the per-job overrides applied (the shared settings object is never modified)."""
+    if not asr_opts:
+        return base
+    import copy
+    st = copy.copy(base)
+    if asr_opts.get("asr_profile") == "hard":
+        st.condition_on_previous_text = bool(getattr(base, "hard_condition_on_previous_text", False))
+        st.temperature = getattr(base, "hard_temperature", st.temperature)
+    if asr_opts.get("cond_prev") is not None:
+        st.condition_on_previous_text = bool(asr_opts["cond_prev"])
+    if asr_opts.get("temperature") is not None:
+        st.temperature = asr_opts["temperature"]
+    if asr_opts.get("vad") is not None:
+        st.vad_filter = bool(asr_opts["vad"])
+    return st
+
 # ---------------------------------------------------
 
 class FasterWhisperProvider:
@@ -321,6 +344,7 @@ class FasterWhisperProvider:
         force_cond_prev: Optional[bool] = None,
         force_initial_prompt: Optional[str] = None,
         want_words: bool = False,
+        overrides: Optional[Dict[str, Any]] = None,
     ):
         suppress_blank = bool(getattr(settings, "suppress_blank", False))
         initial_prompt_cfg = getattr(settings, "initial_prompt", "") or ""
@@ -337,6 +361,10 @@ class FasterWhisperProvider:
             patience=settings.patience,
             condition_on_previous_text=(settings.condition_on_previous_text if force_cond_prev is None else force_cond_prev),
         )
+        if overrides:
+            kwargs.update({k: v for k, v in overrides.items() if k != "initial_prompt"})
+            if overrides.get("initial_prompt") is not None:
+                iprompt = overrides["initial_prompt"]
         if suppress_blank:
             kwargs["suppress_blank"] = True
         if iprompt:
@@ -733,14 +761,93 @@ class FasterWhisperProvider:
                 pass
         return raw_segs, words_map, total_dur, lang_det
 
+    # -------- second pass over the gaps --------
+    def _fill_gaps(self, wav_path: str, segs: List[Dict[str, Any]], duration: float, lang: Optional[str],
+                   task: str, settings, progress_cb: Optional[Callable[[float], None]]) -> Tuple[List[Dict[str, Any]], Dict[str, Any]]:
+        from utils.audio_ut import WavFile
+        from utils.gapfill_ut import find_gaps, speech_seconds, accept_segments
+
+        min_gap = float(getattr(settings, "gap_min_sec", 4.0) or 0.0)
+        min_speech = float(getattr(settings, "gap_min_speech_sec", 1.0) or 0.0)
+        max_nsp = float(getattr(settings, "gap_max_nsp", 0.85))
+        min_lp = float(getattr(settings, "gap_min_logprob", -1.6))
+        wav = WavFile(wav_path)
+        try:
+            if duration <= 0:
+                duration = wav.duration
+            segs = sorted(segs, key=lambda x: float(x["start"]))
+            gaps = find_gaps(segs, duration, min_gap)
+            stat = {"gaps": len(gaps), "decoded": 0, "silent": 0, "added": 0, "dropped": 0}
+            added: List[Dict[str, Any]] = []
+            use_lang = None if (lang in (None, "", "auto", "mixed")) else lang
+            tmp_dir = tempfile.mkdtemp(prefix="ytcms_gap_")
+            try:
+                for gi, (g0, g1, prev_idx) in enumerate(gaps):
+                    if speech_seconds(wav, g0, g1) < max(min_speech, 0.0):
+                        stat["silent"] += 1
+                        continue
+                    before = segs[prev_idx] if prev_idx >= 0 else None
+                    after = next((x for x in segs if float(x["start"]) >= g1 - 1e-6), None)
+                    w0 = max(0.0, g0 - 1.0)
+                    w1 = min(duration, g1 + 1.0)
+                    piece = os.path.join(tmp_dir, "gap.wav")
+                    ok, real_start = _ffmpeg_extract_wav_chunk(wav_path, w0, w1 - w0, piece)
+                    if not ok:
+                        continue
+                    tail = (before or {}).get("text", "")[-200:] if before else ""
+                    over = {
+                        "condition_on_previous_text": False,
+                        "temperature": (0.0, 0.2, 0.4, 0.6, 0.8, 1.0),
+                        "no_speech_threshold": 0.9,
+                        "log_prob_threshold": -1.5,
+                        "vad_filter": False,
+                        "initial_prompt": tail,
+                    }
+                    seg_iter, _info = self._transcribe_call(piece, use_lang, task, settings, want_words=True, overrides=over)
+                    new: List[Dict[str, Any]] = []
+                    wmap: Dict[int, List[Dict[str, Any]]] = {}
+                    for k, sg in enumerate(seg_iter):
+                        new.append(_seg_dict(sg, float(sg.start) + real_start, float(sg.end) + real_start))
+                        wl = self._collect_words(sg, real_start)
+                        if wl:
+                            wmap[k] = wl
+                    stat["decoded"] += 1
+                    new, _rm = self._drop_hallucinations(new)
+                    kept = accept_segments(new, (g0, g1), before, after, max_nsp, min_lp)
+                    stat["dropped"] += max(0, len(new) - len(kept))
+                    kept = _split_long_segments(kept, {}, float(getattr(settings, "max_segment_sec", 10.0)),
+                                                int(getattr(settings, "max_segment_chars", 140)),
+                                                float(getattr(settings, "subseg_max_sec", 6.0)))
+                    added.extend(kept)
+                    stat["added"] += len(kept)
+                    print(f"[ytcms] Gap {gi + 1}/{len(gaps)} {g0:.1f}-{g1:.1f}s: decoded {len(new)}, kept {len(kept)}")
+                    try:
+                        os.remove(piece)
+                    except OSError:
+                        pass
+            finally:
+                try:
+                    for fn in os.listdir(tmp_dir):
+                        os.remove(os.path.join(tmp_dir, fn))
+                    os.rmdir(tmp_dir)
+                except OSError:
+                    pass
+        finally:
+            wav.close()
+        merged = sorted(segs + added, key=lambda x: float(x["start"]))
+        print(f"[ytcms] Gap fill: {stat}")
+        return merged, stat
+
     async def transcribe(
         self,
         video_path: str,
         lang: str,
         task: str,
         progress_cb: Optional[Callable[[float], None]] = None,
+        asr_opts: Optional[Dict[str, Any]] = None,
     ) -> Tuple[List[Dict[str, Any]], Dict[str, Any]]:
-        settings = get_settings()
+        settings = _effective_settings(get_settings(), asr_opts)
+        fill_gaps = bool((asr_opts or {}).get("fill_gaps"))
         if task not in ("transcribe", "translate"):
             task = "transcribe"
 
@@ -820,6 +927,15 @@ class FasterWhisperProvider:
                 "mixed_mode": False,
                 "hallucinations_removed": hall_removed,
             }
+            if fill_gaps:
+                try:
+                    raw_segs, gstat = self._fill_gaps(video_path, raw_segs, duration, meta.get("lang_detected") or lang,
+                                                      task, settings, progress_cb)
+                    meta["gap_fill"] = gstat
+                    meta["segments"] = len(raw_segs)
+                except Exception as e:  # never lose the first pass because of the second one
+                    print(f"[ytcms] Gap fill failed, first pass kept: {type(e).__name__}: {e}")
+                    meta["gap_fill"] = {"error": str(e)[:200]}
             print(f"[ytcms] Transcribe done segments={len(raw_segs)} lang_used={meta['lang_detected']}")
             return raw_segs, meta
 

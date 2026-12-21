@@ -13,6 +13,8 @@ from jobs.storage import storage
 from provider.faster_whisper_prv import get_provider
 from provider.diarization_prv import get_diarizer, diarization_available
 from utils.diarize_ut import label_vtt_text, Turn
+from utils.normalize_ut import normalize_vtt, Params as NormParams
+from utils.audio_ut import WavFile
 
 from utils.ytstorage_client import download_to_file, mkdirs, upload_bytes
 
@@ -41,7 +43,7 @@ def _load_options(raw: Any) -> Dict[str, Any]:
         return {}
 
 
-def _ffmpeg_extract_audio(src_video_abs: str, dst_wav_abs: str) -> None:
+def _ffmpeg_extract_audio(src_video_abs: str, dst_wav_abs: str, audio_filter: str = "") -> None:
     """
     Extract mono 16kHz 16-bit wav for whisper (and for diarization: it needs exactly this format).
     You can later tune via SubmitJobRequest.options.
@@ -51,6 +53,10 @@ def _ffmpeg_extract_audio(src_video_abs: str, dst_wav_abs: str) -> None:
         "-y",
         "-i", src_video_abs,
         "-vn",
+    ]
+    if audio_filter:
+        cmd += ["-af", audio_filter]
+    cmd += [
         "-ac", "1",
         "-ar", "16000",
         "-f", "wav",
@@ -186,7 +192,14 @@ class JobQueue:
         opts = _load_options(job_info.get("options"))
         mode = opts.get("diarize_mode") or "transcribe"
         label_only = mode == "label"
-        want_diarize = bool(opts.get("diarize")) or label_only
+        normalize_only = mode == "normalize"
+        want_diarize = (bool(opts.get("diarize")) or label_only) and not normalize_only
+
+        # recognition quality options (see server/service_impl_srvr.py)
+        hard = opts.get("asr_profile") == "hard"
+        asr_opts: Dict[str, Any] = {k: opts[k] for k in ("asr_profile", "cond_prev", "vad", "temperature") if k in opts}
+        asr_opts["fill_gaps"] = bool(opts.get("fill_gaps", hard))
+        want_denoise = bool(opts.get("denoise", hard))
 
         logger.info(f"Processing job_id={job_id} video_id={video_id} mode={mode} task={task} lang={lang_req} "
                     f"diarize={want_diarize} src={src_rel_path}")
@@ -196,6 +209,7 @@ class JobQueue:
         tmpdir = tempfile.mkdtemp(prefix="ytcms_")
         src_video_abs = os.path.join(tmpdir, "source.video")
         audio_abs = os.path.join(tmpdir, "audio.wav")
+        asr_audio_abs = os.path.join(tmpdir, "audio_asr.wav")
         old_vtt_abs = os.path.join(tmpdir, "existing.vtt")
 
         try:
@@ -216,8 +230,46 @@ class JobQueue:
             dz_ok, dz_why = diarization_available() if want_diarize else (False, "not requested")
             dz_info: Dict[str, Any] = {"requested": want_diarize, "diarized": False, "speakers": 0, "error": ""}
             meta: Dict[str, Any] = {}
+            norm_info: Optional[Dict[str, Any]] = None
 
-            if label_only:
+            if normalize_only:
+                # ---- normalize mode: no Whisper, no diarization: clean up hand-edited captions ----
+                storage.update_status(job_id, percent=5)
+                label_in = _norm_rel(opts.get("label_vtt_rel_path") or "")
+                download_to_file(address=out_address, tls=out_tls, token=out_token, rel_path=label_in, dst_abs=old_vtt_abs)
+                with open(old_vtt_abs, "rb") as f:
+                    old_raw = f.read()
+                backup_rel = _norm_rel(opts.get("backup_rel_path") or "")
+                if backup_rel and backup_rel != label_in:
+                    # the backup of the version BEFORE normalization is written every time: it is the user's text
+                    upload_bytes(address=out_address, tls=out_tls, token=out_token,
+                                 rel_path=backup_rel, payload=old_raw, overwrite=True)
+                    logger.info(f"job_id={job_id}: backup written to {backup_rel}")
+                storage.update_status(job_id, percent=20)
+                prm = NormParams(
+                    max_chars=int(opts.get("norm_max_chars") or settings.norm_max_chars),
+                    max_sec=float(opts.get("norm_max_sec") or settings.norm_max_sec),
+                    min_sec=settings.norm_min_sec,
+                    prefix=settings.diarize_class_prefix,
+                )
+                wavf = None
+                try:
+                    wavf = WavFile(audio_abs)
+                except Exception as e:
+                    logger.warning(f"job_id={job_id}: audio not usable for the pause detection, text is spread evenly: {e}")
+                try:
+                    vtt_payload, nrep = normalize_vtt(old_raw.decode("utf-8-sig", "replace"), wavf, prm)
+                finally:
+                    if wavf:
+                        wavf.close()
+                norm_info = nrep.as_dict()
+                meta = {"lang": lang_req}
+                storage.update_status(job_id, percent=95)
+                logger.info(f"job_id={job_id}: normalized {norm_info['cues_in']} -> {norm_info['cues_out']} cues, "
+                            f"+{norm_info['plus']} -{norm_info['minus']} soft={norm_info['soft']} "
+                            f"warnings={norm_info['warnings_total']}")
+
+            elif label_only:
                 # ---- label mode: no Whisper, only speaker tags for an existing VTT ----
                 if not dz_ok:
                     raise RuntimeError(f"diarization is not available: {dz_why}")
@@ -270,11 +322,22 @@ class JobQueue:
                         pct = 100
                     storage.update_status(job_id, percent=pct)
 
+                # the recognition copy of the audio may be cleaned up; diarization keeps the original
+                asr_in = audio_abs
+                if want_denoise and settings.enhance_filter:
+                    try:
+                        _ffmpeg_extract_audio(src_video_abs, asr_audio_abs, settings.enhance_filter)
+                        asr_in = asr_audio_abs
+                        logger.info(f"job_id={job_id}: audio cleaned up for recognition ({settings.enhance_filter})")
+                    except Exception as e:
+                        logger.warning(f"job_id={job_id}: audio clean-up failed, original audio used: {e}")
+
                 segs, meta = await provider.transcribe(
-                    video_path=audio_abs,
+                    video_path=asr_in,
                     lang=lang_req,
                     task=task,
                     progress_cb=progress_callback,
+                    asr_opts=asr_opts,
                 )
 
                 # 3) build VTT
@@ -315,9 +378,9 @@ class JobQueue:
             meta_obj = {
                 "video_id": video_id,
                 "lang": (meta.get("lang") if isinstance(meta, dict) else None) or lang_req,
-                "model": meta.get("model") if isinstance(meta, dict) and meta.get("model") else (None if label_only else settings.model),
-                "device": meta.get("device") if isinstance(meta, dict) and meta.get("device") else (None if label_only else settings.device),
-                "compute_type": meta.get("compute_type") if isinstance(meta, dict) and meta.get("compute_type") else (None if label_only else settings.compute_type),
+                "model": meta.get("model") if isinstance(meta, dict) and meta.get("model") else (None if (label_only or normalize_only) else settings.model),
+                "device": meta.get("device") if isinstance(meta, dict) and meta.get("device") else (None if (label_only or normalize_only) else settings.device),
+                "compute_type": meta.get("compute_type") if isinstance(meta, dict) and meta.get("compute_type") else (None if (label_only or normalize_only) else settings.compute_type),
                 "duration_sec": float(meta.get("duration_sec")) if isinstance(meta, dict) and meta.get("duration_sec") else None,
                 "task": task,
                 "mode": mode,
@@ -326,6 +389,12 @@ class JobQueue:
             }
             if isinstance(meta, dict) and meta.get("hallucinations_removed") is not None:
                 meta_obj["hallucinations_removed"] = int(meta.get("hallucinations_removed") or 0)
+            if isinstance(meta, dict) and meta.get("gap_fill"):
+                meta_obj["gap_fill"] = meta["gap_fill"]
+            if not label_only and not normalize_only:
+                meta_obj["asr"] = {k: opts[k] for k in ("asr_profile", "cond_prev", "vad", "temperature", "fill_gaps", "denoise") if k in opts}
+            if norm_info is not None:
+                meta_obj["normalize"] = norm_info
             if want_diarize:
                 spec = self._model_spec(opts)
                 meta_obj["diarization"] = dict(dz_info, backend=settings.diarize_backend,
@@ -358,7 +427,7 @@ class JobQueue:
             storage.update_status(job_id, status="ERROR", error_msg=str(e))
         finally:
             try:
-                for fn in (audio_abs, src_video_abs, old_vtt_abs):
+                for fn in (audio_abs, asr_audio_abs, src_video_abs, old_vtt_abs):
                     if os.path.exists(fn):
                         os.remove(fn)
             except Exception:

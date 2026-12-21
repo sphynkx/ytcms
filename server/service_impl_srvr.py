@@ -50,6 +50,14 @@ def _has_dotdot(p: str) -> bool:
 #   allow_overwrite    bool   label mode: allow label_out_rel_path == label_vtt_rel_path
 #   num_speakers       int    exact number of speakers, if known
 #   threshold          float  clustering threshold override
+#   asr_profile        str    "default" | "hard" (poor audio: no text carry-over, temperature retries; see config)
+#   cond_prev, vad     bool   per-job overrides of condition_on_previous_text / vad_filter
+#   temperature        float|list  per-job override ("0,0.2,0.4" = retries)
+#   denoise            bool   clean the audio (ffmpeg filter chain YTCMS_ENHANCE_FILTER) before recognition
+#   fill_gaps          bool   second pass over the long pauses between captions
+#   diarize_mode="normalize": like "label" (label_vtt_rel_path, label_out_rel_path, backup_rel_path,
+#                      allow_overwrite) but the captions are cleaned up: "+"/"-" cues, splitting, timing;
+#                      norm_max_chars / norm_max_sec tune the splitting
 #   diarize_model      str    id of the embedding model (Info label "diarization_models"); default = the service default
 def _options_from_request(request: ytcms_pb2.SubmitJobRequest) -> Dict[str, Any]:
     if not request.HasField("options"):
@@ -79,6 +87,30 @@ def _options_from_request(request: ytcms_pb2.SubmitJobRequest) -> Dict[str, Any]
             out["threshold"] = t
     if raw.get("diarize_model"):
         out["diarize_model"] = str(raw["diarize_model"]).strip()
+    # recognition quality (transcribe mode)
+    prof = str(raw.get("asr_profile") or "").strip().lower()
+    if prof in ("default", "hard"):
+        out["asr_profile"] = prof
+    for k in ("cond_prev", "vad", "denoise", "fill_gaps"):
+        if k in raw and raw.get(k) not in (None, ""):
+            out[k] = bool(raw.get(k))
+    if raw.get("temperature") not in (None, "", []):
+        t = raw["temperature"]
+        try:
+            if isinstance(t, (list, tuple)):
+                vals = [float(x) for x in t]
+            else:
+                vals = [float(x) for x in str(t).replace(";", ",").split(",") if x.strip() != ""]
+            if vals and all(0.0 <= v <= 1.5 for v in vals):
+                out["temperature"] = vals[0] if len(vals) == 1 else vals
+        except (TypeError, ValueError):
+            pass
+    # normalization (mode "normalize")
+    for k, lo, hi in (("norm_max_chars", 20, 200), ("norm_max_sec", 1, 20)):
+        if raw.get(k) not in (None, ""):
+            v = _parse_float(raw.get(k), -1.0)
+            if lo <= v <= hi:
+                out[k] = v
     return out
 
 
@@ -184,7 +216,7 @@ class CaptionsServiceImpl(ytcms_pb2_grpc.CaptionsServiceServicer):
             # Optional job options (diarization etc.)
             opts = _options_from_request(request)
             mode = opts.get("diarize_mode") or "transcribe"
-            if mode not in ("transcribe", "label"):
+            if mode not in ("transcribe", "label", "normalize"):
                 return ytcms_pb2.JobAck(accepted=False, reused=False, message=f"unknown diarize_mode: {mode}")
 
             if opts.get("diarize_model") and (opts.get("diarize") or mode == "label"):
@@ -194,14 +226,15 @@ class CaptionsServiceImpl(ytcms_pb2_grpc.CaptionsServiceServicer):
                         accepted=False, reused=False,
                         message=f"unknown diarization model: {opts['diarize_model']} (available: {', '.join(ids) or 'none'})")
 
-            if mode == "label":
-                ok, why = diarization_available()
-                if not ok:
-                    return ytcms_pb2.JobAck(accepted=False, reused=False, message=f"diarization is not available: {why}")
+            if mode in ("label", "normalize"):
+                if mode == "label":
+                    ok, why = diarization_available()
+                    if not ok:
+                        return ytcms_pb2.JobAck(accepted=False, reused=False, message=f"diarization is not available: {why}")
 
                 label_in = opts.get("label_vtt_rel_path") or ""
                 if not label_in:
-                    return ytcms_pb2.JobAck(accepted=False, reused=False, message="label_vtt_rel_path is required for diarize_mode=label")
+                    return ytcms_pb2.JobAck(accepted=False, reused=False, message="label_vtt_rel_path is required for diarize_mode=label/normalize")
                 label_out = opts.get("label_out_rel_path") or _derive_label_out(label_in)
                 if _has_dotdot(label_in) or _has_dotdot(label_out) or _has_dotdot(opts.get("backup_rel_path") or ""):
                     return ytcms_pb2.JobAck(accepted=False, reused=False, message="'..' is not allowed in paths")
@@ -209,11 +242,15 @@ class CaptionsServiceImpl(ytcms_pb2_grpc.CaptionsServiceServicer):
                     return ytcms_pb2.JobAck(accepted=False, reused=False, message="label_out_rel_path equals label_vtt_rel_path (set allow_overwrite to do it in place)")
 
                 opts["label_out_rel_path"] = label_out
-                opts["diarize"] = True
+                if mode == "label":
+                    opts["diarize"] = True
                 vtt_rel = label_out
                 stem = label_out[:-4] if label_out.lower().endswith(".vtt") else label_out
                 # in-place labelling must not clobber the Whisper meta (model, language) of the same captions
-                meta_rel = f"{stem}.diarization.json" if label_out == label_in else f"{stem}.meta.json"
+                if label_out == label_in:
+                    meta_rel = f"{stem}.diarization.json" if mode == "label" else f"{stem}.normalize.json"
+                else:
+                    meta_rel = f"{stem}.meta.json"
 
             _SUBMIT_LOCK.acquire()
             locked = True

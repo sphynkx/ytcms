@@ -38,6 +38,22 @@ _BUILTIN_CREDITS = [
     r"(subtitles?|subtitled|captions?|captioned|subs)\s+(by|made\s+by|created\s+by)\b",
     r"electric\s+unicorn",
 ]
+# Always added to the lists of the phrase file (the file may be an old copy): variants that were seen to slip through
+# ("Дима Торжок" instead of DimaTorzok, a different verb or word order, a credits line with a name only).
+_ALWAYS_CREDITS = [
+    r"дима\s*тор[жз]ок",
+    r"субтитр\w*\s+(?:\S+\s+){0,3}?(?:сделан|создан|подготовлен|добавлен|переведен|переведён|подогнан|выполнен)\w*",
+    r"субтитр\w*\s+(?:сделал|создавал|делал|подогнал|добавил|предоставил|подготовил|перевёл|перевел|редактировал|выполнил)\w*",
+    r"^\W*субтитр\w*[\s:]+\S+(?:\s+\S+){0,3}\W*$",
+    r"^\W*(?:редактор|корректор)\W+\S+(?:\s+\S+){0,3}\W*$",
+    r"(?:transcribed|translated|synced|subtitled)\s+by\b",
+    r"перевод\s+и\s+субтитры",
+]
+_ALWAYS_WEAK = [
+    "спасибо за внимание", "до новых встреч", "всем пока", "до свидания", "спасибо", "благодарю за внимание",
+    "подписывайтесь на канал", "подписывайтесь на наш канал", "ставьте лайки", "не забудьте подписаться",
+    "продолжение следует", "thank you", "thanks for watching", "bye",
+]
 _BUILTIN_WEAK = [
     "thanks for watching", "thank you for watching", "спасибо за просмотр", "продолжение следует",
 ]
@@ -102,6 +118,8 @@ class HallucinationFilter:
         if not bool(getattr(settings, "hallucination_filter", True)):
             return None
         credits, weak, err = load_phrase_file(getattr(settings, "hallucination_file", "") or "")
+        credits = list(credits) + [c for c in _ALWAYS_CREDITS if c not in credits]
+        weak = list(weak) + [w for w in _ALWAYS_WEAK if w not in weak]
         if err:
             logger.warning(f"hallucination phrase file not used, built-in list instead ({err})")
         return cls(
