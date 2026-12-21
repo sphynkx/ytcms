@@ -168,6 +168,11 @@ class Settings:
         # Clustering threshold: higher -> fewer speakers. Depends on the embedding model!
         # Calibrate with install/diarize_probe.py on a video with a known number of speakers.
         self.diarize_threshold = float(os.getenv("YTCMS_DIARIZE_THRESHOLD", "0.7"))
+        # With a forced number of speakers (job option num_speakers>=2): cluster whole turns by their
+        # embeddings instead of sherpa's chunk clustering (which fails on long files). Falls back to
+        # sherpa's result on any problem. No effect when the number of speakers is not forced.
+        self.diarize_turn_cluster = _parse_bool(os.getenv("YTCMS_DIARIZE_TURN_CLUSTER", "true"), True)
+        self.diarize_turn_min_sec = float(os.getenv("YTCMS_DIARIZE_TURN_MIN_SEC", "1.5"))
         self.diarize_num_threads = max(1, int(os.getenv("YTCMS_DIARIZE_NUM_THREADS", "2")))
         self.diarize_min_duration_on = float(os.getenv("YTCMS_DIARIZE_MIN_DURATION_ON", "0.3"))
         self.diarize_min_duration_off = float(os.getenv("YTCMS_DIARIZE_MIN_DURATION_OFF", "0.5"))

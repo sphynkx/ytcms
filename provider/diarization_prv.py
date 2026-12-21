@@ -115,6 +115,8 @@ class SherpaDiarizer:
             "--min-on", repr(s.diarize_min_duration_on),
             "--min-off", repr(s.diarize_min_duration_off),
         ]
+        if s.diarize_turn_cluster and ncl >= 2:
+            cmd += ["--turn-cluster", "1", "--turn-min-sec", repr(s.diarize_turn_min_sec)]
 
         with self._lock:
             logger.info(f"Diarizing {dur:.0f}s of audio in a subprocess "
@@ -159,6 +161,8 @@ class SherpaDiarizer:
                             pass
                     elif tag == "R":
                         turns = [(float(a), float(b), int(c)) for a, b, c in json.loads(payload)]
+                    elif tag == "I":
+                        logger.info(f"diarization: {payload}")
                     elif tag == "E":
                         err_msg = payload
                 rc = proc.wait()

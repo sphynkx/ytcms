@@ -16,6 +16,7 @@ Exit codes: 0 ok, 2 failed, 3 diarization unavailable (missing package / model).
 """
 import argparse
 import json
+import os
 import sys
 import wave
 
@@ -23,6 +24,33 @@ import wave
 def say(tag: str, payload: str) -> None:
     sys.stdout.write(f"{tag} {payload}\n")
     sys.stdout.flush()
+
+
+def _recluster(a, np, sherpa_onnx, samples, turns):
+    """Re-cluster whole turns by embeddings (see utils/turn_cluster_ut.py); returns turns or the original."""
+    sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+    from utils.turn_cluster_ut import recluster_turns
+
+    ex = sherpa_onnx.SpeakerEmbeddingExtractor(
+        sherpa_onnx.SpeakerEmbeddingExtractorConfig(model=a.emb_model, num_threads=a.num_threads))
+    embs = []
+    for s, e, _spk in turns:
+        if e - s < 0.6:
+            embs.append(None)
+            continue
+        i0, i1 = int(s * 16000), int(min(e, s + 15.0) * 16000)
+        st = ex.create_stream()
+        st.accept_waveform(16000, samples[i0:i1])
+        st.input_finished()
+        embs.append(list(ex.compute(st)))
+    new = recluster_turns([tuple(t) for t in turns], embs, a.num_speakers, min_long_sec=a.turn_min_sec)
+    if new is None:
+        say("I", "turn clustering: result not trustworthy, using sherpa result")
+        return turns
+    old_n, new_n = len({t[2] for t in turns}), len({t[2] for t in new})
+    secs = [round(sum(t[1] - t[0] for t in new if t[2] == j), 1) for j in range(new_n)]
+    say("I", f"turn clustering: {old_n} sherpa clusters -> {new_n}; seconds per speaker {secs}")
+    return [[t[0], t[1], t[2]] for t in new]
 
 
 def main() -> int:
@@ -35,6 +63,9 @@ def main() -> int:
     ap.add_argument("--num-threads", type=int, default=2)
     ap.add_argument("--min-on", type=float, default=0.3)
     ap.add_argument("--min-off", type=float, default=0.5)
+    ap.add_argument("--turn-cluster", type=int, default=0,
+                    help="1 = with a forced number of speakers re-cluster whole turns by their embeddings")
+    ap.add_argument("--turn-min-sec", type=float, default=1.5)
     a = ap.parse_args()
 
     try:
@@ -80,6 +111,11 @@ def main() -> int:
 
         res = sd.process(samples, callback=cb).sort_by_start_time()
         turns = [[float(r.start), float(r.end), int(r.speaker)] for r in res]
+        if a.turn_cluster and a.num_speakers and a.num_speakers >= 2:
+            try:
+                turns = _recluster(a, np, sherpa_onnx, samples, turns)
+            except Exception as e:  # noqa: BLE001  - degrade-safe: keep sherpa's result
+                say("I", f"turn clustering failed, using sherpa result: {type(e).__name__}: {e}")
         say("R", json.dumps(turns))
         return 0
     except Exception as e:  # noqa: BLE001
