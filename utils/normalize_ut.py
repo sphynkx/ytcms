@@ -32,6 +32,7 @@ import re
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
+from utils.anchor_ut import match_anchors
 from utils.audio_ut import Interval, WavFile, speech_intervals
 from utils.diarize_ut import parse_vtt, render_vtt, Block
 
@@ -84,6 +85,8 @@ class Report:
     soft: int = 0
     split: int = 0
     merged: int = 0
+    anchors: int = 0
+    anchored_runs: int = 0
     warnings: List[Dict[str, Any]] = field(default_factory=list)
 
     def warn(self, t: float, msg: str) -> None:
@@ -284,7 +287,7 @@ def _gaps(speech: List[Interval], lo: float, hi: float) -> List[Interval]:
 
 
 def place_units(weights: Sequence[float], lo: float, hi: float, speech: List[Interval],
-                assumed_cps_total: Optional[float] = None) -> List[Tuple[float, float]]:
+                anchors: Optional[Sequence[Tuple[float, float]]] = None) -> List[Tuple[float, float]]:
     """
     Times for consecutive text units with the given weights (characters) inside the window [lo, hi].
     The units are spread over the speech time of the window; every boundary between units is moved to the
@@ -308,11 +311,64 @@ def place_units(weights: Sequence[float], lo: float, hi: float, speech: List[Int
             acc += b - a
         return sp[-1][1]
 
-    bounds: List[float] = []
-    cum = 0.0
+    def offset_of(t: float) -> float:
+        """Speech time elapsed up to the absolute time t."""
+        acc = 0.0
+        for a, b in sp:
+            if t >= b:
+                acc += b - a
+            elif t > a:
+                acc += t - a
+                break
+            else:
+                break
+        return acc
+
+    # positions of the unit boundaries in characters (units are joined by one space)
+    bpos: List[float] = []
+    pos = 0.0
     for w in weights[:-1]:
-        cum += w
-        bounds.append(time_at(total_speech * cum / wsum))
+        pos += w
+        bpos.append(pos + 0.5)
+        pos += 1.0
+    total_len = pos + weights[-1]
+
+    pts: List[Tuple[float, float]] = [(0.0, sp[0][0])]
+    for ap, at in (anchors or []):
+        at = min(max(at, lo), hi)
+        if ap > pts[-1][0] and at >= pts[-1][1] and ap < total_len:
+            pts.append((float(ap), at))
+    end_t = sp[-1][1] if sp[-1][1] >= pts[-1][1] else pts[-1][1]
+    if len(pts) > 1:
+        # the typed text may end (or start) before the window does: beyond the outer anchors go at the speaking
+        # rate measured between the anchors instead of stretching the rest over the whole window
+        inner = pts[1:]
+        if len(inner) >= 2 and inner[-1][1] - inner[0][1] > 1.0 and inner[-1][0] > inner[0][0]:
+            cps = (inner[-1][0] - inner[0][0]) / (inner[-1][1] - inner[0][1])
+        else:
+            cps = 14.0
+        cps = min(30.0, max(6.0, cps))
+        tail_t = inner[-1][1] + (total_len - inner[-1][0]) / cps * 1.15
+        if tail_t < end_t:
+            end_t = tail_t
+        head_t = inner[0][1] - inner[0][0] / cps * 1.15
+        if head_t > pts[0][1]:
+            pts[0] = (0.0, head_t)
+    pts.append((total_len, end_t))
+
+    def char_time(c: float) -> float:
+        for k in range(len(pts) - 1):
+            c0, t0 = pts[k]
+            c1, t1 = pts[k + 1]
+            if c <= c1 or k == len(pts) - 2:
+                f = 0.0 if c1 <= c0 else min(1.0, max(0.0, (c - c0) / (c1 - c0)))
+                o0, o1 = offset_of(t0), offset_of(t1)
+                if o1 - o0 < 0.05:                       # no speech between the points: plain linear time
+                    return t0 + f * (t1 - t0)
+                return time_at(o0 + f * (o1 - o0))
+        return pts[-1][1]
+
+    bounds: List[float] = [char_time(bp) for bp in bpos]
     gaps = _gaps(sp, lo, hi)
     snapped: List[Tuple[float, float]] = []           # (end of unit i, start of unit i+1)
     for idx, tb in enumerate(bounds):
@@ -331,6 +387,9 @@ def place_units(weights: Sequence[float], lo: float, hi: float, speech: List[Int
             snapped.append((tb, tb))
     first = sp[0][0]
     last = sp[-1][1]
+    if len(pts) > 2:                                   # anchored: the edges may be inside the window
+        first = max(first, min(pts[0][1], pts[1][1]))
+        last = min(last, max(pts[-1][1], pts[-2][1] + 0.5))
     out: List[Tuple[float, float]] = []
     start = first
     for i in range(n):
@@ -388,10 +447,13 @@ def _make_cue(start: float, end: float, text: str, speaker: Optional[int], p: Pa
     return Block(raw="", is_cue=True, timing=timing, start=start, end=end, payload=payload)
 
 
-def normalize_vtt(vtt_text: str, wav: Optional[WavFile], params: Optional[Params] = None) -> Tuple[str, Report]:
+def normalize_vtt(vtt_text: str, wav: Optional[WavFile], params: Optional[Params] = None,
+                  asr_words=None) -> Tuple[str, Report]:
     """
     Returns (new vtt text, report). `wav` may be None: then the text is spread over the window evenly
     (no pause detection); everything else works the same.
+    `asr_words(lo, hi, text)` (optional) returns [(word, start, end)] recognized in the window [lo, hi]; the words
+    that are also in the typed text become anchors of the placement (see utils/anchor_ut.py).
     """
     p = params or Params()
     rep = Report()
@@ -433,7 +495,7 @@ def normalize_vtt(vtt_text: str, wav: Optional[WavFile], params: Optional[Params
         next_start = items[j].start if j < n else duration
         # speaker of the cues that have none: the previous anchor's, else the next anchor's
         fallback = last_plain_speaker if last_plain_speaker is not None else (items[j].speaker if j < n else None)
-        out.extend(_place_run(run, prev_end, next_start, duration, fallback, p, audio_speech, rep))
+        out.extend(_place_run(run, prev_end, next_start, duration, fallback, p, audio_speech, rep, asr_words))
         i = j
 
     out = _postprocess(out, p, rep, duration)
@@ -472,7 +534,7 @@ def _render_plain(it: Item, p: Params, speech_fn, rep: Report) -> List[Tuple[flo
 
 
 def _place_run(run: List[Item], lo: float, hi: float, duration: float, fallback: Optional[int], p: Params,
-               speech_fn, rep: Report) -> List[Tuple[float, float, str, Optional[int]]]:
+               speech_fn, rep: Report, asr_words=None) -> List[Tuple[float, float, str, Optional[int]]]:
     own_lo = min((r.start for r in run if r.kind in ("minus", "soft")), default=None)
     own_hi = max((r.end for r in run if r.kind in ("minus", "soft")), default=None)
     chars = sum(visible_len(r.text) for r in run)
@@ -505,7 +567,22 @@ def _place_run(run: List[Item], lo: float, hi: float, duration: float, fallback:
         return []
     if cps > 25.0:
         rep.warn(lo, f"the text is too long for the free place ({cps:.0f} chars/s)")
-    times = place_units([visible_len(t) for t, _s in units], lo, hi, speech)
+    anchors = None
+    if asr_words is not None and hi - lo >= 2.0:
+        try:
+            vis_texts = [_TAG.sub("", t) for t, _s in units]
+            joined = " ".join(vis_texts)
+            heard = asr_words(lo, hi, joined)
+            anchors = match_anchors(joined, heard) if heard else None
+            if anchors is not None:
+                rep.anchors += len(anchors)
+                rep.anchored_runs += 1 if anchors else 0
+                if not anchors:
+                    rep.warn(lo, "nothing recognized in this place to hold on to: the text is spread evenly over the speech")
+        except Exception as e:   # the anchors only improve the placement
+            rep.warn(lo, f"recognition of this place failed ({type(e).__name__}), the text is spread evenly")
+            anchors = None
+    times = place_units([visible_len(t) for t, _s in units], lo, hi, speech, anchors)
     if len(run) > 0 or len(units) > 1:
         rep.split += max(0, len(units) - len(run))
     return [(a, b, t, s) for (a, b), (t, s) in zip(times, units)]

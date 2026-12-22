@@ -106,6 +106,8 @@ def _options_from_request(request: ytcms_pb2.SubmitJobRequest) -> Dict[str, Any]
         except (TypeError, ValueError):
             pass
     # normalization (mode "normalize")
+    if raw.get("norm_anchor") not in (None, ""):
+        out["norm_anchor"] = str(raw.get("norm_anchor")).strip().lower() in ("1", "true", "yes", "on")
     for k, lo, hi in (("norm_max_chars", 20, 200), ("norm_max_sec", 1, 20)):
         if raw.get(k) not in (None, ""):
             v = _parse_float(raw.get(k), -1.0)

@@ -176,6 +176,15 @@ inline tags (`<b>`, `<font ...>`, ...) are closed and reopened at the break, `<c
 Overlaps are removed, tiny fragments merged. The version before the run is saved as `<name>.prenorm.vtt`; the report
 (counts, places to check) is in `<name>.normalize.json`.
 
+Anchoring by recognition (`YTCMS_NORM_ANCHOR`, default true; per job `norm_anchor`): spreading by length cannot know
+where the words really are when part of the speech is not typed yet. So for every run of new text Whisper (permissive
+settings, word timestamps) is run over the window between the neighbouring normal cues; the words found both in the
+recognition and in the typed text (compared by the first letters, in order) become anchors with known times, and the
+text between them is spread as before. Text after the last anchor goes at the speaking rate measured between the
+anchors instead of being stretched to the next cue. Limits: a window up to 240 s, total `YTCMS_NORM_ANCHOR_MAX_SEC`
+(1800) seconds of audio per job; where nothing is recognized or the recognition fails, the plain placement is used
+and a warning is added to the report.
+
 ## Run via docker
 As above:
 ```bash

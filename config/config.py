@@ -110,6 +110,8 @@ class Settings:
         # --- normalization of hand-edited captions (mode "normalize") ---
         self.norm_max_chars = max(20, int(os.getenv("YTCMS_NORM_MAX_CHARS", "84")))
         self.norm_max_sec = max(1.0, float(os.getenv("YTCMS_NORM_MAX_SEC", "6.0")))
+        self.norm_anchor = os.getenv("YTCMS_NORM_ANCHOR", "true").strip().lower() in ("1", "true", "yes", "on")
+        self.norm_anchor_max_sec = max(0.0, float(os.getenv("YTCMS_NORM_ANCHOR_MAX_SEC", "1800")))
         self.norm_min_sec = max(0.2, float(os.getenv("YTCMS_NORM_MIN_SEC", "1.0")))
 
         # Progress euristics when duration == 0

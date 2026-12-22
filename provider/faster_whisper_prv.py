@@ -3,6 +3,7 @@ import inspect
 import math
 import os
 import re
+import shutil
 import subprocess
 import tempfile
 import types
@@ -762,6 +763,43 @@ class FasterWhisperProvider:
         return raw_segs, words_map, total_dur, lang_det
 
     # -------- second pass over the gaps --------
+    def recognize_window(self, wav_path: str, lo: float, hi: float, lang: Optional[str],
+                         initial_prompt: str = "") -> List[Tuple[str, float, float]]:
+        """
+        Words recognized in [lo, hi] of a wav: [(word, start, end)] in absolute seconds. Permissive settings: a poor
+        recording gives few words, and the caller only needs the ones that are right (they are matched against the
+        typed text, wrong ones are ignored there).
+        """
+        settings = _effective_settings(get_settings(), {"asr_profile": "hard"})
+        pad = 0.5
+        w0 = max(0.0, lo - pad)
+        dur = (hi - lo) + 2 * pad
+        tmp_dir = tempfile.mkdtemp(prefix="ytcms_anchor_")
+        try:
+            piece = os.path.join(tmp_dir, "win.wav")
+            ok, real_start = _ffmpeg_extract_wav_chunk(wav_path, w0, dur, piece)
+            if not ok:
+                return []
+            over = {
+                "condition_on_previous_text": False,
+                "temperature": (0.0, 0.2, 0.4),
+                "no_speech_threshold": 0.95,
+                "log_prob_threshold": -2.0,
+                "vad_filter": False,
+                "initial_prompt": initial_prompt or None,
+            }
+            use_lang = None if (lang in (None, "", "auto", "mixed")) else lang
+            segs_it, _info = self._transcribe_call(piece, use_lang, "transcribe", settings,
+                                                   want_words=True, overrides=over)
+            out: List[Tuple[str, float, float]] = []
+            for sg in segs_it:
+                for w in self._collect_words(sg, real_start):
+                    if lo - 0.3 <= w["start"] <= hi + 0.3:
+                        out.append((w["word"], w["start"], w["end"]))
+            return out
+        finally:
+            shutil.rmtree(tmp_dir, ignore_errors=True)
+
     def _fill_gaps(self, wav_path: str, segs: List[Dict[str, Any]], duration: float, lang: Optional[str],
                    task: str, settings, progress_cb: Optional[Callable[[float], None]]) -> Tuple[List[Dict[str, Any]], Dict[str, Any]]:
         from utils.audio_ut import WavFile

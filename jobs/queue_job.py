@@ -257,8 +257,23 @@ class JobQueue:
                     wavf = WavFile(audio_abs)
                 except Exception as e:
                     logger.warning(f"job_id={job_id}: audio not usable for the pause detection, text is spread evenly: {e}")
+                asr_fn = None
+                want_anchor = opts.get("norm_anchor")
+                if want_anchor is None:
+                    want_anchor = settings.norm_anchor
+                if wavf is not None and want_anchor:
+                    budget = {"left": float(settings.norm_anchor_max_sec)}
+
+                    def asr_fn(lo, hi, _text, _prov=provider, _wav=audio_abs, _lang=lang_req, _b=budget):
+                        # Whisper over the window: the recognized words become anchors of the placement.
+                        # The total audio per job is limited, after that the plain placement is used.
+                        span = hi - lo
+                        if span > 240.0 or _b["left"] < span:
+                            return []
+                        _b["left"] -= span
+                        return _prov.recognize_window(_wav, lo, hi, _lang)
                 try:
-                    vtt_payload, nrep = normalize_vtt(old_raw.decode("utf-8-sig", "replace"), wavf, prm)
+                    vtt_payload, nrep = normalize_vtt(old_raw.decode("utf-8-sig", "replace"), wavf, prm, asr_fn)
                 finally:
                     if wavf:
                         wavf.close()
@@ -267,6 +282,7 @@ class JobQueue:
                 storage.update_status(job_id, percent=95)
                 logger.info(f"job_id={job_id}: normalized {norm_info['cues_in']} -> {norm_info['cues_out']} cues, "
                             f"+{norm_info['plus']} -{norm_info['minus']} soft={norm_info['soft']} "
+                            f"anchors={norm_info.get('anchors', 0)} in {norm_info.get('anchored_runs', 0)} runs "
                             f"warnings={norm_info['warnings_total']}")
 
             elif label_only:
