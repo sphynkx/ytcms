@@ -1,0 +1,21 @@
+# Requirements for a system with Python 3.14 and a recent system ffmpeg (Fedora 44, ffmpeg 8).
+# The main install/requirements.txt pins old versions (faster-whisper 1.0.0 needs av 11, grpcio 1.66, numpy<2),
+# for which there are no ready-made wheels for Python 3.14.
+#
+# av: faster-whisper 1.2.1 works with av 15.1 ... 18 (it breaks with 19: "unexpected keyword argument 'metadata_errors'").
+# av is a wheel with its own ffmpeg inside, the system ffmpeg (and ffmpeg-devel) is not used by it.
+grpcio>=1.75
+grpcio-tools>=1.75
+grpcio-reflection>=1.75
+grpcio-health-checking>=1.75
+faster-whisper==1.2.1
+av==16.1.0
+numpy>=2.3
+pydantic>=2.12
+redis>=5.0.1
+python-dotenv>=1.0.1
+requests
+# Optional: speaker diarization (colouring of captions by speaker), CPU only. See README.
+sherpa-onnx
+# Not here: fasttext (optional language check, no wheel for 3.14: without it the check is disabled) and
+# nvidia-* (GPU only). To try fasttext:  pip install fasttext-numpy2-wheel   (builds from source, needs gcc-c++)
