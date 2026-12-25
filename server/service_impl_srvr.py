@@ -1,4 +1,5 @@
 import json
+import os
 import logging
 import threading
 import time
@@ -13,6 +14,7 @@ from jobs.storage import storage
 from proto import ytcms_pb2, ytcms_pb2_grpc
 
 from utils.ytstorage_client import remove as storage_remove
+from utils.claim_ut import write_claim
 from provider.diarization_prv import diarization_available, diarization_models
 
 settings = get_settings()
@@ -288,6 +290,15 @@ class CaptionsServiceImpl(ytcms_pb2_grpc.CaptionsServiceServicer):
                 options=opts,
             )
 
+            # claim of the output folder (see utils/claim_ut.py): older jobs of OTHER servers for this video stop
+            _SUBMIT_LOCK.release()
+            locked = False
+            if settings.claim_guard:
+                write_claim(address=out_addr, tls=bool(request.output.storage.tls),
+                            token=(request.output.storage.token or ""),
+                            captions_dir_rel=_norm_rel(os.path.dirname(vtt_rel)) or out_base,
+                            node=settings.node_id, job_id=job_id, ts=time.time(), mode=mode)
+
             logger.info(
                 f"SubmitJob accepted job_id={job_id} video_id={video_id} "
                 f"src={src_rel} out={out_base} lang={lang} task={task} options={opts}"
@@ -320,6 +331,14 @@ class CaptionsServiceImpl(ytcms_pb2_grpc.CaptionsServiceServicer):
             return ytcms_pb2.GetStatusReply(status=st)
 
         return ytcms_pb2.GetStatusReply(status=_job_status_from_job(job_id, job_info))
+
+    def CancelJob(self, request: ytcms_pb2.CancelJobRequest, context) -> ytcms_pb2.CancelJobReply:
+        job_id = (request.job_id or "").strip()
+        if not job_id:
+            context.abort(grpc.StatusCode.INVALID_ARGUMENT, "job_id is required")
+        r = storage.request_cancel(job_id)
+        logger.info(f"CancelJob job_id={job_id} -> {r}")
+        return ytcms_pb2.CancelJobReply(ok=bool(r["ok"]), state=str(r["state"]), message=str(r["message"]))
 
     def GetResult(self, request: ytcms_pb2.GetResultRequest, context) -> ytcms_pb2.JobResult:
         job_id = (request.job_id or "").strip()

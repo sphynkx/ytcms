@@ -185,6 +185,26 @@ anchors instead of being stretched to the next cue. Limits: a window up to 240 s
 (1800) seconds of audio per job; where nothing is recognized or the recognition fails, the plain placement is used
 and a warning is added to the report.
 
+## Cancel and protection from stale jobs
+
+`CancelJob(job_id)` (gRPC, `CaptionsService`): a queued job is taken out of the queue and gets the state `CANCELED`; a
+running job gets a flag and stops at the next check (between the recognition chunks, diarization steps, before every
+write) with the state `CANCELED`; it writes nothing. Finished jobs are not touched. A job that is already `CANCELED` is
+skipped when it is popped from the queue.
+
+Several ytcms servers can serve one site (a spare one while the main one is down). Then the main server comes back with
+its OLD queue and could overwrite the results made meanwhile. So `SubmitJob` writes a small claim
+`<captions dir>/.ytcms-claim.json` (`node`, `job_id`, `ts`) into the shared storage. Before it starts and again before
+it writes anything, a job reads the claim: if it was written by ANOTHER node later than this job was submitted, the job
+is superseded: it ends as `CANCELED` ("superseded: ...") and writes nothing. Jobs of one node never supersede each
+other. If the claim cannot be read or written (every call has a time limit), the job goes on as before.
+
+* `YTCMS_CLAIM_GUARD` - `true` (default) / `false`: switch the claim off.
+* `YTCMS_NODE_ID` - name of this server in the claim (default: the host name). Must differ between the servers.
+
+After updating, `proto/` stubs are already regenerated (`proto/gen_proto.sh`); restart the service. The same
+`ytcms.proto` must be on the site side (yurtube).
+
 ## Run via docker
 As above:
 ```bash

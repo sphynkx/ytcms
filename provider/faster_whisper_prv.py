@@ -33,7 +33,7 @@ def _safe_progress(cb: Callable[[float], None], value: float) -> None:
     try:
         cb(value)
     except Exception:
-        pass
+        pass            # JobStopped is a BaseException: it passes here on purpose (the job was canceled)
 
 def _seg_dict(seg, start: float, end: float) -> Dict[str, Any]:
     """Segment as a plain dict. 'nsp' (no_speech_prob) is used by the hallucination filter and ignored elsewhere."""

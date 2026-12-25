@@ -15,6 +15,7 @@ from provider.diarization_prv import get_diarizer, diarization_available
 from utils.diarize_ut import label_vtt_text, Turn
 from utils.normalize_ut import normalize_vtt, Params as NormParams
 from utils.audio_ut import WavFile
+from utils.claim_ut import JobStopped, read_claim, superseded, write_claim, claim_rel
 
 from utils.ytstorage_client import download_to_file, mkdirs, upload_bytes
 
@@ -129,6 +130,7 @@ class JobQueue:
             pct = int(lo + (hi - lo) * max(0.0, min(1.0, frac)))
             if pct != last["pct"]:
                 last["pct"] = pct
+                self._check_cancel(job_id)
                 storage.update_status(job_id, percent=pct)
 
         return get_diarizer().diarize(
@@ -166,15 +168,40 @@ class JobQueue:
         )
 
     # ------------------------------------------------------------------
+    # cancel / superseded checks
+    # ------------------------------------------------------------------
+    @staticmethod
+    def _check_cancel(job_id: str) -> None:
+        if storage.is_cancel_requested(job_id):
+            raise JobStopped("canceled")
+
+    def _check_claim(self, job_id: str, *, address: str, tls: bool, token: str, captions_dir: str, created_at: float) -> None:
+        """Another server took the same video after this job was submitted: stop, write nothing."""
+        if not settings.claim_guard:
+            return
+        claim = read_claim(address=address, tls=tls, token=token, captions_dir_rel=captions_dir)
+        stale, why = superseded(claim, node=settings.node_id, job_id=job_id, created_at=created_at)
+        if stale:
+            raise JobStopped(why)
+
+    # ------------------------------------------------------------------
     async def _process_job(self, job_id, provider):
         job_info = storage.get_job_info(job_id)
         if not job_info:
             logger.error(f"Job {job_id} popped but not found in storage.")
             return
 
+        if (job_info.get("status") or "").upper() not in ("QUEUED", ""):
+            logger.info(f"Job {job_id} skipped: status={job_info.get('status')}")
+            return
+
         video_id = job_info.get("video_id")
         lang_req = job_info.get("lang") or "auto"
         task = job_info.get("task") or "transcribe"
+        try:
+            created_at = float(job_info.get("created_at") or 0.0)
+        except (TypeError, ValueError):
+            created_at = 0.0
 
         src_address = job_info.get("src_address") or ""
         src_tls = _parse_bool01(job_info.get("src_tls"))
@@ -203,6 +230,16 @@ class JobQueue:
 
         logger.info(f"Processing job_id={job_id} video_id={video_id} mode={mode} task={task} lang={lang_req} "
                     f"diarize={want_diarize} src={src_rel_path}")
+
+        captions_dir = _norm_rel(os.path.dirname(vtt_rel_path)) or out_base_rel_dir
+        # a job of another server that was submitted before ours is not stopped by us; ours is checked here
+        try:
+            self._check_claim(job_id, address=out_address, tls=out_tls, token=out_token,
+                              captions_dir=captions_dir, created_at=created_at)
+        except JobStopped as e:
+            logger.warning(f"job_id={job_id}: {e}")
+            storage.update_status(job_id, status="CANCELED", error_msg=str(e))
+            return
 
         storage.update_status(job_id, status="PROCESSING", percent=0)
 
@@ -241,6 +278,10 @@ class JobQueue:
                     old_raw = f.read()
                 backup_rel = _norm_rel(opts.get("backup_rel_path") or "")
                 if backup_rel and backup_rel != label_in:
+                    # even the backup is a write: a canceled / superseded job makes none
+                    self._check_cancel(job_id)
+                    self._check_claim(job_id, address=out_address, tls=out_tls, token=out_token,
+                                      captions_dir=captions_dir, created_at=created_at)
                     # the backup of the version BEFORE normalization is written every time: it is the user's text
                     upload_bytes(address=out_address, tls=out_tls, token=out_token,
                                  rel_path=backup_rel, payload=old_raw, overwrite=True)
@@ -268,6 +309,7 @@ class JobQueue:
                         # Whisper over the window: the recognized words become anchors of the placement.
                         # The total audio per job is limited, after that the plain placement is used.
                         span = hi - lo
+                        self._check_cancel(job_id)
                         if span > 240.0 or _b["left"] < span:
                             return []
                         _b["left"] -= span
@@ -336,6 +378,7 @@ class JobQueue:
                     pct = int(p_float * 100 * scale)
                     if pct > 100:
                         pct = 100
+                    self._check_cancel(job_id)
                     storage.update_status(job_id, percent=pct)
 
                 # the recognition copy of the audio may be cleaned up; diarization keeps the original
@@ -388,6 +431,10 @@ class JobQueue:
             duration = time.time() - start_time
 
             # 4) write artifacts to ytstorage (fixed paths)
+            # the last chance to stop: nothing is written for a canceled / superseded job
+            self._check_cancel(job_id)
+            self._check_claim(job_id, address=out_address, tls=out_tls, token=out_token,
+                              captions_dir=captions_dir, created_at=created_at)
             mkdirs(address=out_address, tls=out_tls, token=out_token, rel_dir=_norm_rel(os.path.dirname(vtt_rel_path)) or out_base_rel_dir, exist_ok=True)
             upload_bytes(address=out_address, tls=out_tls, token=out_token, rel_path=vtt_rel_path, payload=vtt_payload.encode("utf-8"), overwrite=True)
 
@@ -438,6 +485,9 @@ class JobQueue:
             logger.info(f"Done job_id={job_id} time={duration:.2f}s vtt={vtt_rel_path} "
                         f"diarized={dz_info['diarized']} speakers={dz_info['speakers']}")
 
+        except JobStopped as e:
+            logger.warning(f"Stopped job_id={job_id}: {e}")
+            storage.update_status(job_id, status="CANCELED", error_msg=str(e))
         except Exception as e:
             logger.error(f"Failed job_id={job_id}: {e}")
             storage.update_status(job_id, status="ERROR", error_msg=str(e))

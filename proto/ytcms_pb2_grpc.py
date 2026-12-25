@@ -5,7 +5,7 @@ import warnings
 
 from . import ytcms_pb2 as ytcms__pb2
 
-GRPC_GENERATED_VERSION = '1.66.1'
+GRPC_GENERATED_VERSION = '1.66.2'
 GRPC_VERSION = grpc.__version__
 _version_not_supported = False
 
@@ -54,6 +54,11 @@ class CaptionsServiceStub(object):
                 request_serializer=ytcms__pb2.DeleteCaptionsRequest.SerializeToString,
                 response_deserializer=ytcms__pb2.DeleteCaptionsReply.FromString,
                 _registered_method=True)
+        self.CancelJob = channel.unary_unary(
+                '/ytcms.v1.CaptionsService/CancelJob',
+                request_serializer=ytcms__pb2.CancelJobRequest.SerializeToString,
+                response_deserializer=ytcms__pb2.CancelJobReply.FromString,
+                _registered_method=True)
 
 
 class CaptionsServiceServicer(object):
@@ -87,6 +92,13 @@ class CaptionsServiceServicer(object):
         context.set_details('Method not implemented!')
         raise NotImplementedError('Method not implemented!')
 
+    def CancelJob(self, request, context):
+        """Cancel a queued job (removed from the queue) or a running one (stops at the next check, writes nothing).
+        """
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
 
 def add_CaptionsServiceServicer_to_server(servicer, server):
     rpc_method_handlers = {
@@ -109,6 +121,11 @@ def add_CaptionsServiceServicer_to_server(servicer, server):
                     servicer.DeleteCaptions,
                     request_deserializer=ytcms__pb2.DeleteCaptionsRequest.FromString,
                     response_serializer=ytcms__pb2.DeleteCaptionsReply.SerializeToString,
+            ),
+            'CancelJob': grpc.unary_unary_rpc_method_handler(
+                    servicer.CancelJob,
+                    request_deserializer=ytcms__pb2.CancelJobRequest.FromString,
+                    response_serializer=ytcms__pb2.CancelJobReply.SerializeToString,
             ),
     }
     generic_handler = grpc.method_handlers_generic_handler(
@@ -219,6 +236,33 @@ class CaptionsService(object):
             '/ytcms.v1.CaptionsService/DeleteCaptions',
             ytcms__pb2.DeleteCaptionsRequest.SerializeToString,
             ytcms__pb2.DeleteCaptionsReply.FromString,
+            options,
+            channel_credentials,
+            insecure,
+            call_credentials,
+            compression,
+            wait_for_ready,
+            timeout,
+            metadata,
+            _registered_method=True)
+
+    @staticmethod
+    def CancelJob(request,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.unary_unary(
+            request,
+            target,
+            '/ytcms.v1.CaptionsService/CancelJob',
+            ytcms__pb2.CancelJobRequest.SerializeToString,
+            ytcms__pb2.CancelJobReply.FromString,
             options,
             channel_credentials,
             insecure,

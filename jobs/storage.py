@@ -167,6 +167,33 @@ class Storage:
             message["error"] = error
         self.r.publish(settings.redis_pub_channel, json.dumps(message))
 
+    def request_cancel(self, job_id: str) -> Dict[str, Any]:
+        """
+        Cancel a job. QUEUED: taken out of the queue at once. PROCESSING: a flag is set, the worker stops at the next
+        check (it writes nothing). Finished jobs are left as they are.
+        Returns {"ok": bool, "state": <status>, "message": str}.
+        """
+        key = self._job_key(job_id)
+        info = self.r.hgetall(key)
+        if not info:
+            return {"ok": False, "state": "NOT_FOUND", "message": "Job not found"}
+        st = (info.get("status") or "").upper()
+        if st == "QUEUED":
+            self.r.lrem(settings.redis_queue_key, 0, job_id)
+            self.r.hset(key, mapping={"status": "CANCELED", "error": "canceled", "cancel_requested": "1"})
+            self.publish_status(job_id, info.get("video_id") or "", "CANCELED", percent=-1)
+            return {"ok": True, "state": "CANCELED", "message": "removed from the queue"}
+        if st in ("PROCESSING", "RUNNING"):
+            self.r.hset(key, "cancel_requested", "1")
+            return {"ok": True, "state": "PROCESSING", "message": "stopping"}
+        return {"ok": False, "state": st or "UNKNOWN", "message": "job is not active"}
+
+    def is_cancel_requested(self, job_id: str) -> bool:
+        try:
+            return self.r.hget(self._job_key(job_id), "cancel_requested") == "1"
+        except redis.RedisError:
+            return False
+
     def pop_task(self):
         try:
             item = self.r.blpop(settings.redis_queue_key, timeout=1)

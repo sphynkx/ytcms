@@ -107,6 +107,16 @@ message DeleteCaptionsReply {
   string message = 2;
 }
 
+message CancelJobRequest {
+  string job_id = 1;
+}
+
+message CancelJobReply {
+  bool ok = 1;
+  string state = 2;    // QUEUED jobs: CANCELED at once; running: PROCESSING (stopping); otherwise the current state
+  string message = 3;
+}
+
 service CaptionsService {
   // Fire-and-forget submit. Client stores job_id and polls status/result.
   rpc SubmitJob(SubmitJobRequest) returns (JobAck);
@@ -119,6 +129,9 @@ service CaptionsService {
 
   // Service-side delete of captions artifacts: {storage_rel}/captions (recursive)
   rpc DeleteCaptions(DeleteCaptionsRequest) returns (DeleteCaptionsReply);
+
+  // Cancel a queued job (removed from the queue) or a running one (stops at the next check, writes nothing).
+  rpc CancelJob(CancelJobRequest) returns (CancelJobReply);
 }
 
 // keep health/info for ytadmin
