@@ -335,16 +335,24 @@ class Params:
         self.max_report = max_report
 
 
-def llm_check_factory(url: str, model: str = "", timeout: float = 20.0) -> Callable[[str, str, str], Optional[bool]]:
+def llm_check_factory(url: str, model: str = "", timeout: float = 20.0, first_timeout: float = 120.0,
+                      max_failures: int = 2) -> Callable[[str, str, str], Optional[bool]]:
     """
     Check by a local model (llama.cpp `llama-server`: POST <url>/v1/chat/completions). Returns a function
     (before, after, term) -> True / False / None (None = no answer, the score decides).
+
+    A llama-server started with --sleep-idle-seconds has unloaded the model: the first request loads it (tens of
+    seconds), so the first request gets `first_timeout`. After `max_failures` failures in a row the check is switched
+    off for the rest of the job (the model is not there: do not wait for a timeout at every replacement).
     """
     endpoint = url.rstrip("/")
     if not endpoint.endswith("/chat/completions"):
         endpoint += "/v1/chat/completions"
+    state = {"fails": 0, "warm": False, "off": False}
 
     def check(before: str, after: str, term: str) -> Optional[bool]:
+        if state["off"]:
+            return None
         prompt = (
             "Это фрагмент автоматической расшифровки речи плохого качества. Вместо верного слова программа могла "
             "записать похожее по звучанию обычное слово. Проверь исправление.\n\n"
@@ -356,11 +364,17 @@ def llm_check_factory(url: str, model: str = "", timeout: float = 20.0) -> Calla
         req = urllib.request.Request(endpoint, data=json.dumps(body).encode("utf-8"),
                                      headers={"Content-Type": "application/json"})
         try:
-            with urllib.request.urlopen(req, timeout=timeout) as r:
+            with urllib.request.urlopen(req, timeout=(first_timeout if (not state["warm"] and state["fails"] == 0) else timeout)) as r:
                 data = json.loads(r.read().decode("utf-8", "replace"))
             ans = (data["choices"][0]["message"]["content"] or "").strip().lower()
+            state["warm"] = True
+            state["fails"] = 0
         except Exception as e:
-            logger.warning(f"glossary: model check unavailable: {e}")
+            state["fails"] += 1
+            logger.warning(f"glossary: model check unavailable ({state['fails']}/{max_failures}): {e}")
+            if state["fails"] >= max_failures:
+                state["off"] = True
+                logger.warning("glossary: model check switched off for this job, the score decides")
             return None
         if ans.startswith(("да", "yes")):
             return True

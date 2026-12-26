@@ -310,3 +310,11 @@ def test_autosort_and_phrases(tmp_path):
     out, rep = G.correct_text_segments([(bad, 0)], g2)
     assert "Гибралтарский пролив" in out[0] or "гибралтарский пролив" in out[0]
     assert "оксан" not in out[0] and "океан" in out[0] and "море" not in out[0]
+
+
+def test_model_check_switches_off_after_failures():
+    chk = G.llm_check_factory("http://127.0.0.1:1", timeout=0.5, first_timeout=0.5, max_failures=2)
+    t0 = time.time()
+    for _ in range(6):
+        assert chk("a", "b", "c") is None
+    assert time.time() - t0 < 5                      # after two failures the rest is instant
