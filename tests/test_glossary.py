@@ -318,3 +318,21 @@ def test_model_check_switches_off_after_failures():
     for _ in range(6):
         assert chk("a", "b", "c") is None
     assert time.time() - t0 < 5                      # after two failures the rest is instant
+
+
+def test_ending_must_suit_the_term():
+    from utils.glossary_ut import ending_ok
+    assert not ending_ok("Платон", "и")          # "Платони" is not a word
+    assert not ending_ok("Посейдон", "ых")
+    assert ending_ok("Платон", "а") and ending_ok("Платон", "ом") and ending_ok("Платон", "")
+    assert ending_ok("Атлантида", "ы") and ending_ok("Атлантида", "е") and not ending_ok("Атлантида", "ом")
+    assert ending_ok("Критий", "я") and ending_ok("Антикитерский", "ого") and ending_ok("Антикитерский", "ий")
+    assert ending_ok("Афина", "ой") and ending_ok("Фивы", "ах") and ending_ok("Gobekli", "и")
+
+
+def test_wrong_ending_gives_no_replacement(gdir):
+    (gdir / "plato.txt").write_text("Платон\nПосейдон\n", encoding="utf-8")
+    g = G.load_glossary(str(gdir))
+    vtt = "WEBVTT\n\n00:00:01.000 --> 00:00:04.000\nМы видели ладони и посезонных работ у платона.\n"
+    out, _rep = G.correct_vtt(vtt, g, title="Платон")
+    assert "Платони" not in out and "Посейдоных" not in out

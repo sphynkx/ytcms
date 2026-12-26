@@ -298,8 +298,41 @@ def _heard_key(words: Sequence[str], whole: bool) -> str:
     return "".join(parts)
 
 
-def _rebuild(words: Sequence[str], term: Term) -> str:
-    """The term written with the endings that were heard."""
+_NOUN_M = {"", "а", "у", "ом", "е", "ем", "ы", "ов", "ам", "ами", "ах", "ев", "ём"}
+_NOUN_A = {"", "ы", "и", "е", "у", "ой", "ою", "ам", "ами", "ах"}
+_NOUN_YA = {"", "и", "е", "ю", "ей", "ёй", "ям", "ями", "ях", "я"}
+_NOUN_SOFT = {"", "и", "ью", "ей", "ям", "ями", "ях", "я", "ю", "е", "ем", "ём", "ев"}
+_NOUN_Y = {"", "я", "ю", "ем", "и", "е", "ев", "ям", "ями", "ях", "ей", "й"}
+_ADJ = {"ий", "ый", "ой", "ого", "его", "ому", "ему", "им", "ым", "ом", "ем", "ая", "яя", "ой", "ей", "ую", "юю",
+        "ое", "ее", "ие", "ые", "их", "ых", "ими", "ыми"}
+
+
+def ending_ok(base: str, heard_ending: str) -> bool:
+    """May the heard ending stand after the stem of this term word? ("Платон" + "и" is not a Russian word.)
+    Unknown kinds of words (Latin, indeclinable-looking) are not restricted."""
+    b = _norm(base)
+    e = _norm(heard_ending)
+    if not re.search(r"[а-я]", b):
+        return True
+    if b.endswith(("ий", "ый", "ой")):
+        return e in _ADJ or e in _NOUN_Y
+    if b.endswith(("ая", "яя", "ое", "ее", "ие", "ые")):
+        return e in _ADJ or e == ""
+    if b.endswith("а"):
+        return e in _NOUN_A
+    if b.endswith("я"):
+        return e in _NOUN_YA
+    if b.endswith("ь"):
+        return e in _NOUN_SOFT
+    if b.endswith("й"):
+        return e in _NOUN_Y
+    if b[-1] in "оеиыуюэ":
+        return True
+    return e in _NOUN_M
+
+
+def _rebuild(words: Sequence[str], term: Term) -> Optional[str]:
+    """The term written with the endings that were heard; None when a heard ending does not suit the term word."""
     if term.fixed:
         new = term.text
     elif len(words) == term.n:
@@ -309,6 +342,8 @@ def _rebuild(words: Sequence[str], term: Term) -> str:
                 pieces.append(h)                 # this word is right already (maybe another form)
                 continue
             _hs, he = split_ending(h)
+            if not ending_ok(t, he):
+                return None
             ts = split_ending(t)[0]
             pieces.append(ts + he)
         new = pieces[0]
@@ -316,6 +351,8 @@ def _rebuild(words: Sequence[str], term: Term) -> str:
             new += sep + p
     else:                                     # several heard words -> one term word
         _hs, he = split_ending(words[-1])
+        if not ending_ok(term.tokens[0], he):
+            return None
         new = split_ending(term.tokens[0])[0] + he
     first = words[0]
     if first[:1].isupper() and new[:1].islower():
@@ -472,6 +509,8 @@ def correct_text_segments(segs: Sequence[Tuple[str, float]], g: Glossary, title:
                 continue
             words = [toks[j][2] for j in range(i, i + k)]
             new = _rebuild(words, term)
+            if new is None:
+                continue
             if new == text[toks[i][0]:toks[i + k - 1][1]]:
                 continue
             taken.update(range(i, i + k))
