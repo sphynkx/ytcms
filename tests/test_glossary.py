@@ -265,3 +265,19 @@ def test_generation_applies_glossary_and_survives_its_failure(env, monkeypatch):
     asyncio.run(q.JobQueue()._process_job("j3", Prov()))
     assert "ассирбанипала" in up["a/captions/captions.vtt"].decode()
     assert "error" in json.loads(up["a/captions/captions.meta.json"])["glossary"]
+
+
+def test_notes_homonyms_and_case(tmp_path):
+    d = tmp_path / "g"
+    d.mkdir()
+    (d / "t.txt").write_text("Афина  # богиня\nАфины  # город\nастролябия\nАфина # дубль\nГёбекли-Тепе!\n", encoding="utf-8")
+    g = G.load_glossary(str(d))
+    assert sorted(t.text for t in g.terms) == ["Афина", "Афины", "Гёбекли-Тепе", "астролябия"]   # notes are no part of a term
+    # one stem for both homonyms: right words are not touched in any form
+    text = "Афина и Афины, в Афинах и про Афину."
+    assert G.correct_text_segments([(text, 0)], g)[0] == [text]
+    # spelling variants that sound alike are corrected; a name keeps its capital letter, a common word its lowercase
+    out, _ = G.correct_text_segments([("Астралябия лежала рядом. астролябиями мерили, кёбекли тепе рядом.", 0)], g)
+    assert out[0].startswith("Астролябия лежала")            # sentence start: capital
+    assert "астролябиями мерили" in out[0]                    # right already
+    assert "Гёбекли-Тепе рядом" in out[0]                     # the name is capitalized although it was heard in lowercase

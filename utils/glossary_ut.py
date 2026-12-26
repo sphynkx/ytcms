@@ -7,6 +7,7 @@ The glossary is a directory of text files (`ytglossary/<topic>.txt`), one term p
     Ашшурбанипал
     Гёбекли-Тепе!            <- "!" at the end: the term does not decline, it is written exactly as is
     клинописная табличка     <- several words are fine
+    Афина  # богиня          <- a note after " #" is ignored
     # comment
 
 Terms are written in the base form (nominative, singular). No morphology engine is needed: endings are cut off by a
@@ -77,7 +78,7 @@ def phon(s: str) -> str:
 
 def same_word(heard: str, term_token: str) -> bool:
     """The heard word is just another form (or a derivative) of the term word: leave it as it is."""
-    a, b = phon(stem_of(heard)), phon(stem_of(term_token))
+    a, b = stem_of(heard), stem_of(term_token)          # spelling, not sound: "Кёбекли" is NOT the word "Гёбекли"
     if min(len(a), len(b)) < 5:
         return a == b
     n = min(len(a), len(b)) - 1
@@ -160,7 +161,7 @@ def load_glossary(path: str) -> Glossary:
             continue
         seen = set()
         for line in lines:
-            s = line.strip()
+            s = re.split(r"\s#", line.strip(), maxsplit=1)[0].strip()     # "Афина  # богиня": a note after " #"
             if not s or s.startswith("#"):
                 continue
             fixed = s.endswith("!")

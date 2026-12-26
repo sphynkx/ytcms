@@ -38,6 +38,14 @@ Commit the glossary yourself.
     Гёбекли-Тепе!                 <- "!" at the end: does not decline, written exactly like this
     Антикитерский механизм
 
+* A note after ` #` is ignored: `Афина  # богиня`. Do not put notes in parentheses: they would become part of the term.
+* Letter case: write names with a capital letter and common words in lowercase. A replaced word is written the way the
+  term is written (a name gets its capital even if it was heard in lowercase); a common word is capitalized only at the
+  beginning of a sentence. Words that are already right are not touched, also when their case is wrong.
+* Homonyms with one stem (`Афина`, `Афины`) need ONE entry: the forms are made from the stem and the heard ending, and
+  a word that is right already is left alone. Two entries do no harm, only the report names one of them.
+* Duplicates do no harm (they are ignored). Sorting and cleaning is done by hand, the service never writes to the glossary:
+  `python3 install/glossary_tidy.py ytglossary/*.txt` (`--check` only reports).
 * Write terms in the **base form** (nominative, singular). Cases, genders and numbers are handled by cutting the
   endings (a short list of Russian endings; no dictionary): `Ашшурбанипала`, `Ашшурбанипалу`, `табличками` are found.
   The ending that was heard is put back on the term. Irregular forms ("табличек") are left as they are.
