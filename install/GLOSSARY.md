@@ -115,6 +115,11 @@ from RAM when it is not used (the first request after that is slower). More abou
 models): `install/LLAMA.md` of the ytdesc repository. The model is optional: without it the corrections work the same,
 only without the veto of the doubtful ones.
 
+**Check what the model does with your terms**: `python3 install/glossary_llm_probe.py http://127.0.0.1:8081` sends known good and bad cases
+and tells which it answered right. The model is asked only about replacements with a score below `YTCMS_GLOSSARY_LLM_SURE`
+(0.90); the report of the editor lists the replacements the model rejected, so you can see whether it is too strict.
+If it rejects right replacements, lower `YTCMS_GLOSSARY_LLM_SURE` (fewer questions) or comment `YTCMS_GLOSSARY_LLM_URL`.
+
 ## 5. Install checklist
 
 1. Update ytcms (`git pull`), restart the service. The same `proto/ytcms.proto` stubs must be on the site side.

@@ -354,11 +354,19 @@ def llm_check_factory(url: str, model: str = "", timeout: float = 20.0, first_ti
         if state["off"]:
             return None
         prompt = (
-            "Это фрагмент автоматической расшифровки речи плохого качества. Вместо верного слова программа могла "
-            "записать похожее по звучанию обычное слово. Проверь исправление.\n\n"
-            f"Было: {before}\nСтало: {after}\nТермин из словаря: {term}\n\n"
-            "Исправление уместно по смыслу фразы? Ответь одним словом: да или нет.")
-        body = {"messages": [{"role": "user", "content": prompt}], "temperature": 0, "max_tokens": 4, "stream": False}
+            "Ты проверяешь автоматическую расшифровку речи. Программа распознавания иногда пишет вместо редкого слова "
+            "(имя, термин, название) похожее по звучанию обычное слово. Тебе дана фраза ДО исправления и ПОСЛЕ: в ней "
+            "слово заменено на термин из словаря. Ответь одним словом: «да», если термин здесь по смыслу уместен "
+            "(вероятно, говорящий имел в виду именно его), или «нет», если исходное слово было верным и замена "
+            "портит фразу.\n\n"
+            "Пример 1.\nДО: Царь ассирбанипала собрал библиотеку.\nПОСЛЕ: Царь Ашшурбанипала собрал библиотеку.\n"
+            "Термин: Ашшурбанипал\nОтвет: да\n\n"
+            "Пример 2.\nДО: Мы купили хлеб на рынке в субботу.\nПОСЛЕ: Мы купили хлеб на хронометре в субботу.\n"
+            "Термин: хронометр\nОтвет: нет\n\n"
+            "Пример 3.\nДО: В музее хранится антикитерский механизм.\nПОСЛЕ: В музее хранится Антикитерский механизм.\n"
+            "Термин: Антикитерский механизм\nОтвет: да\n\n"
+            f"Теперь твоя очередь.\nДО: {before}\nПОСЛЕ: {after}\nТермин: {term}\nОтвет:")
+        body = {"messages": [{"role": "user", "content": prompt}], "temperature": 0, "max_tokens": 6, "stream": False}
         if model:
             body["model"] = model
         req = urllib.request.Request(endpoint, data=json.dumps(body).encode("utf-8"),
@@ -366,7 +374,7 @@ def llm_check_factory(url: str, model: str = "", timeout: float = 20.0, first_ti
         try:
             with urllib.request.urlopen(req, timeout=(first_timeout if (not state["warm"] and state["fails"] == 0) else timeout)) as r:
                 data = json.loads(r.read().decode("utf-8", "replace"))
-            ans = (data["choices"][0]["message"]["content"] or "").strip().lower()
+            ans = (data["choices"][0]["message"]["content"] or "").strip().lower().lstrip("«\"' ")
             state["warm"] = True
             state["fails"] = 0
         except Exception as e:
@@ -409,7 +417,7 @@ def correct_text_segments(segs: Sequence[Tuple[str, float]], g: Glossary, title:
     """
     p = params or Params()
     rep: Dict[str, Any] = {"terms": len(g.terms), "topics": list(g.topics), "active_topics": [],
-                           "changes_total": 0, "rejected_by_model": 0, "model_used": bool(llm), "changes": []}
+                           "changes_total": 0, "rejected_by_model": 0, "model_used": bool(llm), "changes": [], "rejected": []}
     texts = [s for s, _t in segs]
     if not g.terms:
         return list(texts), rep
@@ -480,6 +488,9 @@ def correct_text_segments(segs: Sequence[Tuple[str, float]], g: Glossary, title:
                 verdict = llm(text, after, term.text)
                 if verdict is False:
                     rep["rejected_by_model"] += 1
+                    if len(rep["rejected"]) < p.max_report:
+                        rep["rejected"].append({"t": round(float(t0), 2), "from": old, "to": new, "term": term.text,
+                                                "topic": term.topic, "score": round(sc, 2)})
                     continue
             res = res[:a] + new + res[b:]
             rep["changes_total"] += 1
@@ -489,6 +500,7 @@ def correct_text_segments(segs: Sequence[Tuple[str, float]], g: Glossary, title:
                                        "model": None if verdict is None else bool(verdict)})
         out.append(res)
     rep["changes"].sort(key=lambda c: c["t"])
+    rep["rejected"].sort(key=lambda c: c["t"])
     return out, rep
 
 

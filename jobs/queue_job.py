@@ -556,7 +556,8 @@ class JobQueue:
             def llm(before, after, term, _inner=inner):
                 self._check_cancel(job_id)
                 return _inner(before, after, term)
-        prm = GlosParams(score_active=settings.glossary_score, score_other=settings.glossary_score_other)
+        prm = GlosParams(score_active=settings.glossary_score, score_other=settings.glossary_score_other,
+                         llm_sure=settings.glossary_llm_sure)
         new_text, rep = correct_vtt(vtt_text, g, opts.get("glossary_title") or "", prm, llm)
         logger.info(f"job_id={job_id}: glossary: {rep['changes_total']} replacements, topics in use "
                     f"{rep['active_topics']}, rejected by the model {rep['rejected_by_model']}")
