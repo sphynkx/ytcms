@@ -25,8 +25,7 @@ and are not lost with a server, and every ytcms server just clones them:
 Without the clone the directory is empty: a "Correct terms" job is refused ("the glossary of this server is empty"),
 the checkbox in the generation form is ignored. Another place: `YTCMS_GLOSSARY_DIR`.
 
-The service **never commits or pushes**: it only reads the files (and, in a later version, appends to `_inbox.txt`).
-Commit the glossary yourself.
+The service **never commits or pushes**: it reads the files and keeps them sorted (see below). Commit the glossary yourself.
 
 ## 2. File format
 
@@ -44,8 +43,13 @@ Commit the glossary yourself.
   beginning of a sentence. Words that are already right are not touched, also when their case is wrong.
 * Homonyms with one stem (`Афина`, `Афины`) need ONE entry: the forms are made from the stem and the heard ending, and
   a word that is right already is left alone. Two entries do no harm, only the report names one of them.
-* Duplicates do no harm (they are ignored). Sorting and cleaning is done by hand, the service never writes to the glossary:
-  `python3 install/glossary_tidy.py ytglossary/*.txt` (`--check` only reports).
+* **Order of the files.** When a file has changed the service puts it in order by itself (`YTCMS_GLOSSARY_AUTOSORT=true`):
+  comment lines (`# ...`) and empty lines go to the TOP of the file in their order (so the first lines can describe the
+  file; a comment in the middle moves up), the terms follow sorted alphabetically (letter case and `ё` do not matter),
+  duplicates are removed (the first one is kept). A file changed less than 10 seconds ago waits for the next load, so
+  the service does not rewrite a file while you are editing it. The files are always stored sorted: commit them as they
+  are. The same by hand: `python3 install/glossary_tidy.py ytglossary/*.txt` (`--check` only reports).
+  Only files in git that are writable by the service user are rewritten; if a file is not writable it is just read.
 * Write terms in the **base form** (nominative, singular). Cases, genders and numbers are handled by cutting the
   endings (a short list of Russian endings; no dictionary): `Ашшурбанипала`, `Ашшурбанипалу`, `табличками` are found.
   The ending that was heard is put back on the term. Irregular forms ("табличек") are left as they are.

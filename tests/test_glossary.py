@@ -281,3 +281,32 @@ def test_notes_homonyms_and_case(tmp_path):
     assert out[0].startswith("Астролябия лежала")            # sentence start: capital
     assert "астролябиями мерили" in out[0]                    # right already
     assert "Гёбекли-Тепе рядом" in out[0]                     # the name is capitalized although it was heard in lowercase
+
+
+def test_autosort_and_phrases(tmp_path):
+    import os
+    d = tmp_path / "g"
+    d.mkdir()
+    f = d / "geo.txt"
+    f.write_text("# география\nЯблоко\nГибралтар\nАтлантический океан\nатлантическое море\nГибралтарский пролив\nгибралтар\n", encoding="utf-8")
+    os.utime(f, (time.time() - 100, time.time() - 100))
+    g = G.load_glossary(str(d), autosort=True)
+    lines = f.read_text(encoding="utf-8").splitlines()
+    assert lines[0] == "# география" and lines[1] == ""
+    assert lines[2:] == ["Атлантический океан", "атлантическое море", "Гибралтар", "Гибралтарский пролив", "Яблоко"]
+    assert len(g.terms) == 5
+    # a file edited a moment ago is not touched
+    h = d / "new.txt"
+    h.write_text("Яблоко2\nАбрикос2\n", encoding="utf-8")
+    G.load_glossary(str(d), autosort=True)
+    assert h.read_text(encoding="utf-8") == "Яблоко2\nАбрикос2\n"
+    h.unlink()
+
+    # terms that share a word
+    g2 = G.load_glossary(str(d))
+    ok = "Гибралтарском проливе и в Атлантическом океане, у Гибралтара, Атлантическое море."
+    assert G.correct_text_segments([(ok, 0)], g2)[0] == [ok]
+    bad = "Мы прошли гибралтарский пролиф и вышли в атлантический оксан, потом гибралтор."
+    out, rep = G.correct_text_segments([(bad, 0)], g2)
+    assert "Гибралтарский пролив" in out[0] or "гибралтарский пролив" in out[0]
+    assert "оксан" not in out[0] and "океан" in out[0] and "море" not in out[0]

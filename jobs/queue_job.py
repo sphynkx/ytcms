@@ -544,7 +544,7 @@ class JobQueue:
 
     def _glossary(self, job_id: str, vtt_text: str, opts: Dict[str, Any]) -> Tuple[str, Dict[str, Any]]:
         """Corrects the terms of the glossary; returns (new text, report)."""
-        g = load_glossary(settings.glossary_dir)
+        g = load_glossary(settings.glossary_dir, settings.glossary_autosort)
         if not g.terms:
             logger.warning(f"job_id={job_id}: glossary is empty ({settings.glossary_dir}), nothing to correct")
             return vtt_text, {"terms": 0, "topics": [], "active_topics": [], "changes_total": 0, "changes": [],

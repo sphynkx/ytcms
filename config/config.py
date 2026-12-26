@@ -121,6 +121,8 @@ class Settings:
         # --- glossary correction of terms (utils/glossary_ut.py) ---
         # directory with <topic>.txt files, one term per line; a separate git repository cloned into the service dir
         self.glossary_dir = _resolve_path(os.getenv("YTCMS_GLOSSARY_DIR", "ytglossary"))
+        # put the glossary files in order (sorted, no duplicates) when they change; a file edited a moment ago is skipped
+        self.glossary_autosort = os.getenv("YTCMS_GLOSSARY_AUTOSORT", "true").strip().lower() in ("1", "true", "yes", "on")
         self.glossary_score = min(0.99, max(0.5, float(os.getenv("YTCMS_GLOSSARY_SCORE", "0.80"))))
         self.glossary_score_other = min(0.99, max(0.5, float(os.getenv("YTCMS_GLOSSARY_SCORE_OTHER", "0.90"))))
         # optional check of the doubtful replacements by a local model (llama.cpp llama-server), empty = off

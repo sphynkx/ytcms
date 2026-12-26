@@ -243,7 +243,7 @@ class CaptionsServiceImpl(ytcms_pb2_grpc.CaptionsServiceServicer):
                         accepted=False, reused=False,
                         message=f"unknown diarization model: {opts['diarize_model']} (available: {', '.join(ids) or 'none'})")
 
-            if mode == "glossary" and not load_glossary(settings.glossary_dir).terms:
+            if mode == "glossary" and not load_glossary(settings.glossary_dir, settings.glossary_autosort).terms:
                 return ytcms_pb2.JobAck(accepted=False, reused=False,
                                         message="the glossary of this server is empty (see YTCMS_GLOSSARY_DIR, README)")
 

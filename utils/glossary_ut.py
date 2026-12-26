@@ -81,8 +81,12 @@ def same_word(heard: str, term_token: str) -> bool:
     a, b = stem_of(heard), stem_of(term_token)          # spelling, not sound: "Кёбекли" is NOT the word "Гёбекли"
     if min(len(a), len(b)) < 5:
         return a == b
-    n = min(len(a), len(b)) - 1
-    return a[:n] == b[:n]
+    short, long_ = (a, b) if len(a) <= len(b) else (b, a)
+    forms = [long_]
+    if len(long_) > 3 and long_[-2] in "еоё":
+        forms.append(long_[:-2] + long_[-1])              # a fleeting vowel: "табличек" -> "табличк"
+    # only an ending (maybe an irregular one) differs, not a letter inside the word
+    return any(f.startswith(short) and len(f) - len(short) <= 3 for f in forms)
 
 
 def _grams(s: str) -> set:
@@ -138,8 +142,75 @@ class Glossary:
 _CACHE: Dict[str, Tuple[Tuple, Glossary]] = {}
 
 
-def load_glossary(path: str) -> Glossary:
-    """All `*.txt` files of the directory (hidden files are skipped). Cached until a file changes."""
+def _term_key(line: str) -> str:
+    term = re.split(r"\s#", line.strip(), maxsplit=1)[0].rstrip("!").strip()
+    return _norm(term)
+
+
+def tidy_text(text: str) -> Tuple[str, List[str]]:
+    """
+    A glossary file in the order it is stored in: comment lines ("# ...") and empty lines first (in their order), then
+    the terms sorted alphabetically; duplicates (the same term in any letter case) are removed, the first one is kept.
+    Returns (new text, removed duplicates).
+    """
+    head: List[str] = []
+    terms: List[str] = []
+    seen = set()
+    dups: List[str] = []
+    for line in text.splitlines():
+        s = line.strip()
+        if not s or s.startswith("#"):
+            head.append(line.rstrip())
+            continue
+        k = _term_key(s)
+        if k in seen:
+            dups.append(s)
+            continue
+        seen.add(k)
+        terms.append(s)
+    terms.sort(key=_term_key)
+    while head and not head[-1]:
+        head.pop()
+    out = head + ([""] if head and terms else []) + terms
+    return "\n".join(out) + "\n", dups
+
+
+def tidy_dir(path: str, settle_sec: float = 10.0) -> List[str]:
+    """
+    Puts the files of the directory in order (see tidy_text). A file that was changed less than `settle_sec` ago
+    is left for the next time (somebody may be editing it). Returns the names of the rewritten files. Never raises.
+    """
+    import time
+    done: List[str] = []
+    try:
+        names = sorted(n for n in os.listdir(path) if n.lower().endswith(".txt") and not n.startswith("."))
+    except OSError:
+        return done
+    for n in names:
+        fn = os.path.join(path, n)
+        try:
+            if time.time() - os.path.getmtime(fn) < settle_sec:
+                continue
+            with open(fn, "r", encoding="utf-8-sig", errors="replace") as f:
+                old = f.read()
+            new, _dups = tidy_text(old)
+            if new == old:
+                continue
+            tmp = fn + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as f:
+                f.write(new)
+            os.replace(tmp, fn)
+            done.append(n)
+        except OSError as e:
+            logger.warning(f"glossary: {n} not sorted: {e}")
+    return done
+
+
+def load_glossary(path: str, autosort: bool = False) -> Glossary:
+    """
+    All `*.txt` files of the directory (hidden files are skipped). Cached until a file changes.
+    autosort: when a file has changed, the files are put in order first (sorted, without duplicates, see tidy_text).
+    """
     names: List[str] = []
     try:
         names = sorted(n for n in os.listdir(path) if n.lower().endswith(".txt") and not n.startswith("."))
@@ -149,6 +220,8 @@ def load_glossary(path: str) -> Glossary:
     hit = _CACHE.get(path)
     if hit and hit[0] == sig:
         return hit[1]
+    if autosort and tidy_dir(path):
+        sig = tuple((n, os.path.getmtime(os.path.join(path, n)), os.path.getsize(os.path.join(path, n))) for n in names)
     terms: List[Term] = []
     topics: List[str] = []
     for n in names:
