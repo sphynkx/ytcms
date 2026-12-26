@@ -336,3 +336,8 @@ def test_wrong_ending_gives_no_replacement(gdir):
     vtt = "WEBVTT\n\n00:00:01.000 --> 00:00:04.000\nМы видели ладони и посезонных работ у платона.\n"
     out, _rep = G.correct_vtt(vtt, g, title="Платон")
     assert "Платони" not in out and "Посейдоных" not in out
+
+
+def test_short_stem_forms_are_left_alone():
+    assert G.same_word("стадия", "стадий") and G.same_word("стадиях", "стадий") and G.same_word("Критии", "Критий")
+    assert not G.same_word("кстати", "стадий") and not G.same_word("слоны", "Солон")

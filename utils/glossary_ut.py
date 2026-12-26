@@ -80,7 +80,11 @@ def same_word(heard: str, term_token: str) -> bool:
     """The heard word is just another form (or a derivative) of the term word: leave it as it is."""
     a, b = stem_of(heard), stem_of(term_token)          # spelling, not sound: "Кёбекли" is NOT the word "Гёбекли"
     if min(len(a), len(b)) < 5:
-        return a == b
+        if a == b:
+            return True
+        lo, hi = (a, b) if len(a) <= len(b) else (b, a)
+        # a short stem and the same stem with one or two letters more: "стад" - "стади", "крит" - "крити"
+        return len(lo) >= 4 and hi.startswith(lo) and len(hi) - len(lo) <= 2
     short, long_ = (a, b) if len(a) <= len(b) else (b, a)
     forms = [long_]
     if len(long_) > 3 and long_[-2] in "еоё":
