@@ -118,6 +118,16 @@ class Settings:
         self.norm_anchor_max_sec = max(0.0, float(os.getenv("YTCMS_NORM_ANCHOR_MAX_SEC", "1800")))
         self.norm_min_sec = max(0.2, float(os.getenv("YTCMS_NORM_MIN_SEC", "1.0")))
 
+        # --- glossary correction of terms (utils/glossary_ut.py) ---
+        # directory with <topic>.txt files, one term per line; a separate git repository cloned into the service dir
+        self.glossary_dir = _resolve_path(os.getenv("YTCMS_GLOSSARY_DIR", "ytglossary"))
+        self.glossary_score = min(0.99, max(0.5, float(os.getenv("YTCMS_GLOSSARY_SCORE", "0.80"))))
+        self.glossary_score_other = min(0.99, max(0.5, float(os.getenv("YTCMS_GLOSSARY_SCORE_OTHER", "0.90"))))
+        # optional check of the doubtful replacements by a local model (llama.cpp llama-server), empty = off
+        self.glossary_llm_url = os.getenv("YTCMS_GLOSSARY_LLM_URL", "").strip()
+        self.glossary_llm_model = os.getenv("YTCMS_GLOSSARY_LLM_MODEL", "").strip()
+        self.glossary_llm_timeout = max(2.0, float(os.getenv("YTCMS_GLOSSARY_LLM_TIMEOUT", "20")))
+
         # Progress euristics when duration == 0
         self.progress_assumed_max_segs = int(os.getenv("YTCMS_PROGRESS_ASSUMED_MAX_SEGS", "20"))
 

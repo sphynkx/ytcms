@@ -1,0 +1,267 @@
+"""Glossary correction: matching, forms, topics, the job modes, the optional model check."""
+import asyncio
+import json
+import sys
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+import jobs.queue_job as q
+from utils import glossary_ut as G
+
+ARCHEO = """# археология
+Ашшурбанипал
+Гёбекли-Тепе!
+клинописная табличка
+астролябия
+Месопотамия
+шумерский
+Антикитерский механизм
+"""
+OTHER = "Хронометр\nКеплер\nЛомоносов\n"
+
+VTT = """WEBVTT
+
+00:00:01.000 --> 00:00:04.000
+Царь ассирбанипала собрал библиотеку клинописных табличек.
+
+00:00:05.000 --> 00:00:08.000
+<v Спикер 1>Раскопки в гобекли тепе показали, что храм древнее.
+
+00:00:09.000 --> 00:00:12.000
+Астро лябия и антикитерский механизм в месопотамии.
+
+00:00:13.000 --> 00:00:15.000
+Я пошёл домой, там была вавилонская башня и мама.
+"""
+
+
+@pytest.fixture()
+def gdir(tmp_path):
+    d = tmp_path / "ytglossary"
+    d.mkdir()
+    (d / "archeo.txt").write_text(ARCHEO, encoding="utf-8")
+    (d / "other.txt").write_text(OTHER, encoding="utf-8")
+    (d / ".gitempty").write_text("")
+    return d
+
+
+def changes(rep):
+    return {(c["from"], c["to"]) for c in rep["changes"]}
+
+
+def test_load_and_endings(gdir):
+    g = G.load_glossary(str(gdir))
+    assert sorted(g.topics) == ["archeo", "other"] and len(g.terms) == 10
+    assert G.split_ending("Ашшурбанипала") == ("Ашшурбанипал", "а")
+    assert G.stem_of("табличек") != G.stem_of("табличка")          # irregular forms are not guessed
+    assert G.load_glossary(str(gdir)) is G.load_glossary(str(gdir))   # cached
+    (gdir / "archeo.txt").write_text(ARCHEO + "Вавилон\n", encoding="utf-8")
+    assert len(G.load_glossary(str(gdir)).terms) == 11                 # re-read after a change
+
+
+def test_correction_keeps_endings_tags_and_right_words(gdir):
+    g = G.load_glossary(str(gdir))
+    out, rep = G.correct_vtt(VTT, g, title="Ашшурбанипал и Месопотамия")
+    assert "Ашшурбанипала собрал" in out                      # the heard ending is kept
+    assert "<v Спикер 1>Раскопки в Гёбекли-Тепе показали" in out    # tag kept, two words -> a fixed term
+    assert "астролябия" in out.lower()                         # a word split by the recognizer is joined
+    assert "клинописных табличек" in out                       # a right word in an irregular form is left alone
+    assert "вавилонская башня" in out                          # no term, nothing happens
+    assert "00:00:05.000 --> 00:00:08.000" in out and out.startswith("WEBVTT")
+    assert rep["changes_total"] == len(rep["changes"]) >= 3
+
+
+def test_no_false_replacements_in_ordinary_text(gdir):
+    g = G.load_glossary(str(gdir))
+    text = "Я пошёл домой, потом мы долго обсуждали погоду и разные мелочи в большом городе у реки."
+    out, rep = G.correct_text_segments([(text, 0)], g)
+    assert out == [text] and rep["changes_total"] == 0
+
+
+def test_topic_choice_by_hits_and_title(gdir):
+    g = G.load_glossary(str(gdir))
+    # a borderline mishearing of a term of another topic: strict threshold without hits of its topic
+    t = "кепелер смотрел на звёзды"
+    plain, rep0 = G.correct_text_segments([(t, 0)], g)
+    assert "archeo" not in rep0["active_topics"]
+    # the topic is in use when its terms are met in the text (two distinct) or in the title
+    t2 = "месопотамия и шумерский город, шумерский"
+    _o, rep2 = G.correct_text_segments([(t2, 0)], g)
+    assert "archeo" in rep2["active_topics"]
+    _o, rep3 = G.correct_text_segments([("что-то", 0)], g, title="Астролябия")
+    assert "archeo" in rep3["active_topics"]
+
+
+def test_empty_glossary(tmp_path):
+    g = G.load_glossary(str(tmp_path / "nope"))
+    assert not g.terms
+    out, rep = G.correct_vtt(VTT, g)
+    assert out == VTT and rep["changes_total"] == 0
+
+
+def test_model_check_veto_and_fallback(gdir):
+    g = G.load_glossary(str(gdir))
+    calls = []
+
+    def no(before, after, term):
+        calls.append(term)
+        return False
+
+    out, rep = G.correct_vtt(VTT, g, params=G.Params(llm_sure=1.01), llm=no)      # every change is checked
+    assert calls and rep["rejected_by_model"] == len(calls) and rep["changes_total"] == 0
+    assert out == VTT
+
+    out, rep = G.correct_vtt(VTT, g, params=G.Params(llm_sure=1.01), llm=lambda b, a, t: None)   # no answer: the score decides
+    assert rep["changes_total"] >= 3
+
+
+class _Llama(BaseHTTPRequestHandler):
+    answer = "Да."
+    seen = []
+
+    def do_POST(self):
+        body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        _Llama.seen.append(body["messages"][0]["content"])
+        data = json.dumps({"choices": [{"message": {"content": _Llama.answer}}]}).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def log_message(self, *a):
+        pass
+
+
+def test_llama_server_check():
+    srv = HTTPServer(("127.0.0.1", 0), _Llama)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        chk = G.llm_check_factory(f"http://127.0.0.1:{srv.server_port}", "qwen")
+        _Llama.answer = "Да."
+        assert chk("до", "после", "термин") is True
+        _Llama.answer = "нет"
+        assert chk("до", "после", "термин") is False
+        _Llama.answer = "не знаю"
+        assert chk("до", "после", "термин") is None
+        assert "термин" in _Llama.seen[-1]
+    finally:
+        srv.shutdown()
+    assert G.llm_check_factory("http://127.0.0.1:1", timeout=1)("a", "b", "c") is None     # unreachable: no veto
+
+
+# ----------------------------------------------------------------------------------------------------------------------
+# the job
+# ----------------------------------------------------------------------------------------------------------------------
+class FakeStorage:
+    def __init__(self, info):
+        self.info = info
+        self.log = []
+
+    def get_job_info(self, j):
+        return self.info
+
+    def update_status(self, job_id, **k):
+        self.log.append(k)
+
+    def is_cancel_requested(self, job_id):
+        return False
+
+
+@pytest.fixture()
+def env(monkeypatch, gdir):
+    up = {}
+    downloads = []
+
+    def dl(address, tls, token, rel_path, dst_abs):
+        downloads.append(rel_path)
+        if rel_path.endswith("captions.vtt"):
+            Path(dst_abs).write_text(VTT, encoding="utf-8")
+        else:
+            raise FileNotFoundError(rel_path)
+
+    def upl(address, tls, token, rel_path, payload, overwrite=True):
+        up[rel_path] = payload
+
+    monkeypatch.setattr(q, "download_to_file", dl)
+    monkeypatch.setattr(q, "upload_bytes", upl)
+    monkeypatch.setattr(q, "mkdirs", lambda **k: None)
+    monkeypatch.setattr(q.settings, "glossary_dir", str(gdir), raising=False)
+    monkeypatch.setattr(q.settings, "glossary_llm_url", "", raising=False)
+    monkeypatch.setattr(q.settings, "claim_guard", False, raising=False)
+    info = {"video_id": "v1", "lang": "auto", "task": "transcribe", "status": "QUEUED", "created_at": str(time.time()),
+            "src_address": "x", "src_tls": "0", "src_token": "", "src_rel_path": "a/original.webm",
+            "out_address": "x", "out_tls": "0", "out_token": "", "out_base_rel_dir": "a/captions",
+            "vtt_rel_path": "a/captions/captions.vtt", "meta_rel_path": "a/captions/captions.glossary.json",
+            "options": json.dumps({"diarize_mode": "glossary", "label_vtt_rel_path": "a/captions/captions.vtt",
+                                   "label_out_rel_path": "a/captions/captions.vtt", "allow_overwrite": True,
+                                   "backup_rel_path": "a/captions/captions.preglos.vtt",
+                                   "glossary_title": "Месопотамия"})}
+    fs = FakeStorage(info)
+    monkeypatch.setattr(q, "storage", fs)
+    return fs, up, downloads, info
+
+
+def test_glossary_job_is_text_only(env):
+    fs, up, downloads, _info = env
+    asyncio.run(q.JobQueue()._process_job("j1", None))
+    assert [l["status"] for l in fs.log if l.get("status")][-1] == "DONE"
+    assert not any(d.endswith("original.webm") for d in downloads)          # the video is not touched
+    assert up["a/captions/captions.preglos.vtt"].decode() == VTT              # the text before is kept
+    new = up["a/captions/captions.vtt"].decode()
+    assert "Ашшурбанипала собрал" in new and "Гёбекли-Тепе" in new
+    meta = json.loads(up["a/captions/captions.glossary.json"])
+    assert meta["mode"] == "glossary" and meta["glossary"]["changes_total"] >= 3 and meta["model"] is None
+
+
+def test_glossary_job_with_a_model_that_says_no(env, monkeypatch):
+    fs, up, _d, _i = env
+    srv = HTTPServer(("127.0.0.1", 0), _Llama)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        _Llama.answer = "нет"
+        monkeypatch.setattr(q.settings, "glossary_llm_url", f"http://127.0.0.1:{srv.server_port}", raising=False)
+        monkeypatch.setattr(q.settings, "glossary_llm_model", "", raising=False)
+        monkeypatch.setattr(q.settings, "glossary_llm_timeout", 5.0, raising=False)
+        asyncio.run(q.JobQueue()._process_job("j1", None))
+    finally:
+        srv.shutdown()
+    meta = json.loads(up["a/captions/captions.glossary.json"])
+    assert meta["glossary"]["model_used"] is True and meta["glossary"]["rejected_by_model"] >= 1
+    assert "ассирбанипала" in up["a/captions/captions.vtt"].decode()      # vetoed: the word stays
+
+
+def test_generation_applies_glossary_and_survives_its_failure(env, monkeypatch):
+    fs, up, _d, info = env
+    info["vtt_rel_path"] = "a/captions/captions.vtt"
+    info["meta_rel_path"] = "a/captions/captions.meta.json"
+    info["options"] = json.dumps({"glossary": True, "glossary_title": "Месопотамия"})
+    monkeypatch.setattr(q, "download_to_file", lambda **k: None)
+    monkeypatch.setattr(q, "_ffmpeg_extract_audio", lambda *a, **k: None)
+
+    class Prov:
+        async def transcribe(self, **k):
+            return ([{"start": 0.0, "end": 3.0, "text": "Царь ассирбанипала собрал библиотеку."},
+                     {"start": 3.0, "end": 6.0, "text": "Месопотамия и шумерский город."}],
+                    {"lang": "ru", "model": "m", "device": "cpu", "compute_type": "int8", "duration_sec": 6.0})
+
+    asyncio.run(q.JobQueue()._process_job("j2", Prov()))
+    new = up["a/captions/captions.vtt"].decode()
+    assert "Ашшурбанипала" in new
+    assert json.loads(up["a/captions/captions.meta.json"])["glossary"]["changes_total"] >= 1
+
+    # the glossary breaks: the recognition result is still written
+    def boom(*a, **k):
+        raise RuntimeError("broken glossary")
+
+    monkeypatch.setattr(q, "correct_vtt", boom)
+    up.clear()
+    asyncio.run(q.JobQueue()._process_job("j3", Prov()))
+    assert "ассирбанипала" in up["a/captions/captions.vtt"].decode()
+    assert "error" in json.loads(up["a/captions/captions.meta.json"])["glossary"]

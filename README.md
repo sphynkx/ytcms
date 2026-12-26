@@ -205,6 +205,14 @@ other. If the claim cannot be read or written (every call has a time limit), the
 After updating, `proto/` stubs are already regenerated (`proto/gen_proto.sh`); restart the service. The same
 `ytcms.proto` must be on the site side (yurtube).
 
+## Glossary of terms
+
+A text-only post-correction of captions by a glossary of terms (`ytglossary/<topic>.txt`, a separate git repository
+cloned into the service directory): similar-sounding common words are replaced by the right terms (names, ancient
+devices, archaeological terms ...) in any case/gender, the topic is found from the text and the video title; an
+optional check of doubtful cases by a local llama.cpp model. Job mode `diarize_mode=glossary` and the option
+`glossary=true` of a generation. Full description, file format, install and llama-server: `install/GLOSSARY.md`.
+
 ## Run via docker
 As above:
 ```bash

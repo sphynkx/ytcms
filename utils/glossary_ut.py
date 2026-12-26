@@ -1,0 +1,450 @@
+"""
+Glossary correction of captions: terms that a recognizer replaced by similar-sounding common words
+("ассирбанипала" -> "Ашшурбанипала").
+
+The glossary is a directory of text files (`ytglossary/<topic>.txt`), one term per line:
+
+    Ашшурбанипал
+    Гёбекли-Тепе!            <- "!" at the end: the term does not decline, it is written exactly as is
+    клинописная табличка     <- several words are fine
+    # comment
+
+Terms are written in the base form (nominative, singular). No morphology engine is needed: endings are cut off by a
+short list of Russian endings, the stems are compared "by ear" (voiced/unvoiced consonants, unstressed vowels and
+so on are made equal) and the ending that was HEARD is put back on the stem of the term.
+
+Which topics are in use is found from the text itself: exact hits of the terms of a file in the text (and in the title
+of the video) mean that the topic is the right one; the terms of such files are matched with a softer threshold.
+
+An optional check by a local language model (llama.cpp `llama-server`, OpenAI-compatible endpoint) can veto the
+doubtful replacements. Without it (or when it is unreachable) the replacements are decided by the score alone.
+
+Pure text work: no audio, no network (except the optional model check), milliseconds for thousands of terms.
+"""
+from __future__ import annotations
+
+import difflib
+import json
+import logging
+import os
+import re
+import urllib.request
+from collections import Counter, defaultdict
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
+
+logger = logging.getLogger("ytcms.glossary")
+
+_WORD = re.compile(r"[^\W_]+")
+_GAP_OK = re.compile(r"^[\s\-\u2010-\u2015]+$")
+_TAG = re.compile(r"(<[^>]*>)")
+_TIMING = re.compile(r"(\d+:)?(\d+):(\d+)[.,](\d+)\s*-->")
+
+# endings of Russian nouns/adjectives, longest first
+_ENDINGS = sorted("""ами ями ого его ому ему ыми ими ах ях ов ев ей ом ем ою ею ам ям ую юю ая яя ое ее ые ие ий ый ой ых их ым им
+у ю а я ы и е о ь й""".split(), key=len, reverse=True)
+
+_PHON = str.maketrans({
+    "б": "п", "в": "ф", "г": "к", "д": "т", "ж": "ш", "з": "с", "щ": "ш",
+    "о": "а", "я": "а", "ы": "и", "э": "е", "ю": "у", "й": "и", "ь": "", "ъ": "", "ё": "е",
+})
+
+
+def _norm(w: str) -> str:
+    return w.lower().replace("ё", "е")
+
+
+def split_ending(word: str) -> Tuple[str, str]:
+    """(stem, ending) of a word by the list of endings; Latin words and short stems are left whole."""
+    w = word
+    lw = _norm(w)
+    if not re.search(r"[а-я]", lw):
+        return w, ""
+    for e in _ENDINGS:
+        if lw.endswith(e) and len(lw) - len(e) >= 3:
+            return w[: len(w) - len(e)], w[len(w) - len(e):]
+    return w, ""
+
+
+def stem_of(word: str) -> str:
+    return _norm(split_ending(word)[0])
+
+
+def phon(s: str) -> str:
+    """The stem "as heard": equal sounds get equal letters, doubled letters are collapsed."""
+    t = _norm(s).translate(_PHON)
+    return re.sub(r"(.)\1+", r"\1", t)
+
+
+def same_word(heard: str, term_token: str) -> bool:
+    """The heard word is just another form (or a derivative) of the term word: leave it as it is."""
+    a, b = phon(stem_of(heard)), phon(stem_of(term_token))
+    if min(len(a), len(b)) < 5:
+        return a == b
+    n = min(len(a), len(b)) - 1
+    return a[:n] == b[:n]
+
+
+def _grams(s: str) -> set:
+    return {s[i:i + 2] for i in range(len(s) - 1)} or {s}
+
+
+# ----------------------------------------------------------------------------------------------------------------------
+# glossary
+# ----------------------------------------------------------------------------------------------------------------------
+class Term:
+    __slots__ = ("text", "tokens", "seps", "stems", "key", "fixed", "topic", "n")
+
+    def __init__(self, text: str, topic: str, fixed: bool):
+        self.text = text
+        self.topic = topic
+        self.fixed = fixed
+        toks = list(_WORD.finditer(text))
+        self.tokens = [m.group(0) for m in toks]
+        self.seps = [text[toks[i].end():toks[i + 1].start()] for i in range(len(toks) - 1)]
+        self.stems = [stem_of(t) for t in self.tokens]
+        self.key = "".join(phon(s) for s in self.stems)
+        self.n = len(self.tokens)
+
+
+class Glossary:
+    def __init__(self, terms: List[Term], topics: List[str]):
+        self.terms = terms
+        self.topics = topics
+        self.exact: Dict[Tuple[str, ...], List[Term]] = defaultdict(list)
+        self.by_n: Dict[int, Dict[str, List[int]]] = defaultdict(lambda: defaultdict(list))
+        for i, t in enumerate(terms):
+            self.exact[tuple(t.stems)].append(t)
+            for g in _grams(t.key):
+                self.by_n[t.n][g].append(i)
+
+    def candidates(self, n: int, key: str) -> List[Term]:
+        idx = self.by_n.get(n)
+        if not idx or len(key) < 4:
+            return []
+        grams = _grams(key)
+        hits: Counter = Counter()
+        for g in grams:
+            for i in idx.get(g, ()):
+                hits[i] += 1
+        need = max(2, int(0.4 * len(grams)))
+        out = []
+        for i, c in hits.items():
+            if c >= need and abs(len(self.terms[i].key) - len(key)) <= max(2, int(0.25 * len(key))):
+                out.append(self.terms[i])
+        return out
+
+
+_CACHE: Dict[str, Tuple[Tuple, Glossary]] = {}
+
+
+def load_glossary(path: str) -> Glossary:
+    """All `*.txt` files of the directory (hidden files are skipped). Cached until a file changes."""
+    names: List[str] = []
+    try:
+        names = sorted(n for n in os.listdir(path) if n.lower().endswith(".txt") and not n.startswith("."))
+    except OSError:
+        return Glossary([], [])
+    sig = tuple((n, os.path.getmtime(os.path.join(path, n)), os.path.getsize(os.path.join(path, n))) for n in names)
+    hit = _CACHE.get(path)
+    if hit and hit[0] == sig:
+        return hit[1]
+    terms: List[Term] = []
+    topics: List[str] = []
+    for n in names:
+        topic = n[:-4]
+        topics.append(topic)
+        try:
+            with open(os.path.join(path, n), "r", encoding="utf-8-sig", errors="replace") as f:
+                lines = f.read().splitlines()
+        except OSError:
+            continue
+        seen = set()
+        for line in lines:
+            s = line.strip()
+            if not s or s.startswith("#"):
+                continue
+            fixed = s.endswith("!")
+            if fixed:
+                s = s[:-1].rstrip()
+            t = Term(s, topic, fixed)
+            if not t.tokens or len(t.key) < 4 or s.lower() in seen:
+                continue                      # too short to be told from ordinary words
+            seen.add(s.lower())
+            terms.append(t)
+    g = Glossary(terms, topics)
+    _CACHE[path] = (sig, g)
+    return g
+
+
+# ----------------------------------------------------------------------------------------------------------------------
+# matching
+# ----------------------------------------------------------------------------------------------------------------------
+def _scored(g: Glossary, n: int, key: str, memo: Dict[Tuple[int, str], List[Tuple[float, Term]]]) -> List[Tuple[float, Term]]:
+    """(score, term) of the terms that sound like `key`; the same heard word is computed once per text."""
+    hit = memo.get((n, key))
+    if hit is not None:
+        return hit
+    res: List[Tuple[float, Term]] = []
+    for term in g.candidates(n, key):
+        sm = difflib.SequenceMatcher(None, key, term.key)
+        if sm.real_quick_ratio() < 0.7 or sm.quick_ratio() < 0.7:
+            continue
+        sc = sm.ratio()
+        if sc >= 0.7:
+            res.append((sc, term))
+    memo[(n, key)] = res
+    return res
+
+
+def _tokens(seg: str) -> List[Tuple[int, int, str]]:
+    return [(m.start(), m.end(), m.group(0)) for m in _WORD.finditer(seg)]
+
+
+def _windows(seg: str, toks: List[Tuple[int, int, str]], max_k: int = 3):
+    """(first token index, k) of windows of adjacent words (only spaces / hyphens between them)."""
+    for i in range(len(toks)):
+        yield i, 1
+        for k in range(2, max_k + 1):
+            if i + k > len(toks):
+                break
+            if not all(_GAP_OK.match(seg[toks[j][1]:toks[j + 1][0]]) for j in range(i, i + k - 1)):
+                break
+            yield i, k
+
+
+def _heard_key(words: Sequence[str], whole: bool) -> str:
+    """Key of the heard words. `whole`: every word is cut to its stem (n words against n words); otherwise only the
+    last word (several heard words against one term: the recognizer split a word)."""
+    parts = []
+    for j, w in enumerate(words):
+        if whole or j == len(words) - 1:
+            parts.append(phon(stem_of(w)))
+        else:
+            parts.append(phon(w))
+    return "".join(parts)
+
+
+def _rebuild(words: Sequence[str], term: Term) -> str:
+    """The term written with the endings that were heard."""
+    if term.fixed:
+        new = term.text
+    elif len(words) == term.n:
+        pieces = []
+        for h, t in zip(words, term.tokens):
+            if same_word(h, t):
+                pieces.append(h)                 # this word is right already (maybe another form)
+                continue
+            _hs, he = split_ending(h)
+            ts = split_ending(t)[0]
+            pieces.append(ts + he)
+        new = pieces[0]
+        for sep, p in zip(term.seps, pieces[1:]):
+            new += sep + p
+    else:                                     # several heard words -> one term word
+        _hs, he = split_ending(words[-1])
+        new = split_ending(term.tokens[0])[0] + he
+    first = words[0]
+    if first[:1].isupper() and new[:1].islower():
+        new = new[:1].upper() + new[1:]
+    if len(first) > 1 and first.isupper():
+        new = new.upper()
+    return new
+
+
+class Params:
+    def __init__(self, score_active: float = 0.80, score_other: float = 0.90, llm_sure: float = 0.93,
+                 llm_max_calls: int = 300, max_report: int = 300):
+        self.score_active = score_active
+        self.score_other = score_other
+        self.llm_sure = llm_sure
+        self.llm_max_calls = llm_max_calls
+        self.max_report = max_report
+
+
+def llm_check_factory(url: str, model: str = "", timeout: float = 20.0) -> Callable[[str, str, str], Optional[bool]]:
+    """
+    Check by a local model (llama.cpp `llama-server`: POST <url>/v1/chat/completions). Returns a function
+    (before, after, term) -> True / False / None (None = no answer, the score decides).
+    """
+    endpoint = url.rstrip("/")
+    if not endpoint.endswith("/chat/completions"):
+        endpoint += "/v1/chat/completions"
+
+    def check(before: str, after: str, term: str) -> Optional[bool]:
+        prompt = (
+            "Это фрагмент автоматической расшифровки речи плохого качества. Вместо верного слова программа могла "
+            "записать похожее по звучанию обычное слово. Проверь исправление.\n\n"
+            f"Было: {before}\nСтало: {after}\nТермин из словаря: {term}\n\n"
+            "Исправление уместно по смыслу фразы? Ответь одним словом: да или нет.")
+        body = {"messages": [{"role": "user", "content": prompt}], "temperature": 0, "max_tokens": 4, "stream": False}
+        if model:
+            body["model"] = model
+        req = urllib.request.Request(endpoint, data=json.dumps(body).encode("utf-8"),
+                                     headers={"Content-Type": "application/json"})
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as r:
+                data = json.loads(r.read().decode("utf-8", "replace"))
+            ans = (data["choices"][0]["message"]["content"] or "").strip().lower()
+        except Exception as e:
+            logger.warning(f"glossary: model check unavailable: {e}")
+            return None
+        if ans.startswith(("да", "yes")):
+            return True
+        if ans.startswith(("нет", "no")):
+            return False
+        return None
+
+    return check
+
+
+def _topic_hits(g: Glossary, text: str) -> Counter:
+    """Exact hits (by stems) of the terms of every topic in a text: distinct terms per topic."""
+    found: Dict[str, set] = defaultdict(set)
+    toks = [stem_of(w) for _a, _b, w in _tokens(text)]
+    maxn = max((t.n for t in g.terms), default=1)
+    for i in range(len(toks)):
+        for n in range(1, min(maxn, 4) + 1):
+            if i + n > len(toks):
+                break
+            for t in g.exact.get(tuple(toks[i:i + n]), ()):
+                if len(t.key) >= 5:
+                    found[t.topic].add(t.text.lower())
+    return Counter({k: len(v) for k, v in found.items()})
+
+
+def correct_text_segments(segs: Sequence[Tuple[str, float]], g: Glossary, title: str = "",
+                          params: Optional[Params] = None,
+                          llm: Optional[Callable[[str, str, str], Optional[bool]]] = None
+                          ) -> Tuple[List[str], Dict[str, Any]]:
+    """
+    segs: [(text of one cue line without tags, start time)]. Returns the corrected texts and the report.
+    """
+    p = params or Params()
+    rep: Dict[str, Any] = {"terms": len(g.terms), "topics": list(g.topics), "active_topics": [],
+                           "changes_total": 0, "rejected_by_model": 0, "model_used": bool(llm), "changes": []}
+    texts = [s for s, _t in segs]
+    if not g.terms:
+        return list(texts), rep
+
+    # which topics are in use: exact hits in the text and in the title
+    hits = _topic_hits(g, "\n".join(texts))
+    title_hits = _topic_hits(g, title) if title else Counter()
+    active = {t for t, c in hits.items() if c >= 2} | {t for t, c in title_hits.items() if c >= 1}
+    active |= {t for t in g.topics if t.startswith("_")}          # the inbox of the service: always in use
+    rep["active_topics"] = sorted(active)
+
+    llm_calls = 0
+    memo: Dict[Tuple[int, str], List[Tuple[float, Term]]] = {}
+    out: List[str] = []
+    for text, t0 in segs:
+        toks = _tokens(text)
+        cands: List[Tuple[float, int, int, Term]] = []     # score, first token, k, term
+        exact_cover = set()
+        for i, k in _windows(text, toks):
+            words = [toks[j][2] for j in range(i, i + k)]
+            if g.exact.get(tuple(stem_of(w) for w in words)):
+                exact_cover.update(range(i, i + k))        # a correct term (or another term): leave it
+        for i, k in _windows(text, toks):
+            if any(j in exact_cover for j in range(i, i + k)):
+                continue
+            words = [toks[j][2] for j in range(i, i + k)]
+            if k == 1 and len(stem_of(words[0])) < 4:
+                continue
+            for n_term in ({k} | ({1} if k > 1 else set())):
+                key = _heard_key(words, whole=(n_term == k and k > 1) or k == 1)
+                if n_term != k and (any(len(w) < 3 for w in words)):
+                    continue                          # "в", "и", "на" are not pieces of a split word
+                for sc, term in _scored(g, n_term, key, memo):
+                    if n_term == k and all(same_word(w, t) for w, t in zip(words, term.tokens)):
+                        continue                      # the words are right (other forms)
+                    if n_term != k:
+                        sc -= 0.07                    # a join of words needs more evidence
+                    if n_term == k and k > 1:
+                        # every word has to be alike, not only the whole
+                        if min(difflib.SequenceMatcher(None, phon(stem_of(w)), phon(ts)).ratio()
+                               for w, ts in zip(words, term.stems)) < 0.6:
+                            continue
+                    cands.append((sc, i, k, term))
+        cands.sort(key=lambda c: (-c[0], c[1]))
+        taken = set()
+        picks: List[Tuple[int, int, str, Term, float]] = []
+        for sc, i, k, term in cands:
+            thr = p.score_active if term.topic in active else p.score_other
+            if len(term.key) < 8:
+                thr += 0.05
+            if sc < thr or any(j in taken for j in range(i, i + k)):
+                continue
+            words = [toks[j][2] for j in range(i, i + k)]
+            new = _rebuild(words, term)
+            if new == text[toks[i][0]:toks[i + k - 1][1]]:
+                continue
+            taken.update(range(i, i + k))
+            picks.append((toks[i][0], toks[i + k - 1][1], new, term, sc))
+
+        picks.sort()
+        res = text
+        for a, b, new, term, sc in reversed(picks):
+            old = text[a:b]
+            verdict: Optional[bool] = None
+            if llm and sc < p.llm_sure and llm_calls < p.llm_max_calls:
+                llm_calls += 1
+                after = text[:a] + new + text[b:]
+                verdict = llm(text, after, term.text)
+                if verdict is False:
+                    rep["rejected_by_model"] += 1
+                    continue
+            res = res[:a] + new + res[b:]
+            rep["changes_total"] += 1
+            if len(rep["changes"]) < p.max_report:
+                rep["changes"].append({"t": round(float(t0), 2), "from": old, "to": new, "term": term.text,
+                                       "topic": term.topic, "score": round(sc, 2),
+                                       "model": None if verdict is None else bool(verdict)})
+        out.append(res)
+    rep["changes"].sort(key=lambda c: c["t"])
+    return out, rep
+
+
+# ----------------------------------------------------------------------------------------------------------------------
+# VTT
+# ----------------------------------------------------------------------------------------------------------------------
+def _start_sec(timing: str) -> float:
+    m = _TIMING.match(timing.strip())
+    if not m:
+        return 0.0
+    h = int(m.group(1)[:-1]) if m.group(1) else 0
+    return h * 3600 + int(m.group(2)) * 60 + int(m.group(3)) + float("0." + m.group(4))
+
+
+def correct_vtt(vtt_text: str, g: Glossary, title: str = "", params: Optional[Params] = None,
+                llm: Optional[Callable[[str, str, str], Optional[bool]]] = None) -> Tuple[str, Dict[str, Any]]:
+    """
+    Corrects the text of the cues of a WebVTT. Timing, cue ids, NOTE blocks and tags (<v ..>, <c.x>) are not touched;
+    a term is looked for inside one line of a cue, between the tags.
+    """
+    lines = vtt_text.split("\n")
+    in_cue = False
+    t_cur = 0.0
+    items: List[Tuple[int, int, str, float]] = []           # (line index, part index, text, time)
+    parts_of: Dict[int, List[str]] = {}
+    for li, line in enumerate(lines):
+        raw = line.rstrip("\r")
+        if "-->" in raw and not in_cue:
+            in_cue = True
+            t_cur = _start_sec(raw)
+            continue
+        if in_cue:
+            if not raw.strip():
+                in_cue = False
+                continue
+            parts = _TAG.split(raw)
+            parts_of[li] = parts
+            for pi, part in enumerate(parts):
+                if pi % 2 == 0 and part.strip():
+                    items.append((li, pi, part, t_cur))
+    new_texts, rep = correct_text_segments([(s, t) for _l, _p, s, t in items], g, title, params, llm)
+    for (li, pi, _s, _t), nt in zip(items, new_texts):
+        parts_of[li][pi] = nt
+    for li, parts in parts_of.items():
+        cr = "\r" if lines[li].endswith("\r") else ""
+        lines[li] = "".join(parts) + cr
+    return "\n".join(lines), rep

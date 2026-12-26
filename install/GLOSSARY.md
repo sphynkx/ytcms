@@ -1,0 +1,112 @@
+# Glossary of terms (post-correction of captions)
+
+Whisper often replaces rare words (names of historical persons, ancient devices, archaeological terms) by similar
+sounding common words. The glossary lets ytcms put the right term back. It is a **text-only post-processing**:
+no audio, no network (except the optional model check), milliseconds for thousands of terms. It works in two ways:
+
+* the button **Correct terms** in the WebVTT editor (a job `diarize_mode=glossary`; the text before the run is kept as
+  `<name>.preglos.vtt`, the report is `<name>.glossary.json`);
+* the checkbox **Correct terms** in the generation form: the same correction as the last step of the generation
+  (before the speaker colours; a problem in it never loses the recognition result).
+
+Translations are made from the corrected text, so correct the terms FIRST and translate afterwards. Translations that
+exist already keep the old words (the glossary is Russian): translate them again.
+
+## 1. Where the files live
+
+The glossary is a **separate git repository** that is cloned into the service directory; the main ytcms repository keeps
+only the empty directory `ytglossary/` (`.gitempty`) and ignores everything else in it. So the texts are stored in git
+and are not lost with a server, and every ytcms server just clones them:
+
+    cd /opt/ytcms                                    # the service directory
+    git clone <url of your glossary repository> ytglossary
+    # later, on every server: cd ytglossary && git pull       (the service re-reads the files by itself)
+
+Without the clone the directory is empty: a "Correct terms" job is refused ("the glossary of this server is empty"),
+the checkbox in the generation form is ignored. Another place: `YTCMS_GLOSSARY_DIR`.
+
+The service **never commits or pushes**: it only reads the files (and, in a later version, appends to `_inbox.txt`).
+Commit the glossary yourself.
+
+## 2. File format
+
+`ytglossary/<topic>.txt`, UTF-8, one term per line. A file = a topic (`archeology.txt`, `astronomy.txt`, ...).
+
+    # a comment
+    Ашшурбанипал
+    клинописная табличка          <- several words (a space or a hyphen between them)
+    Гёбекли-Тепе!                 <- "!" at the end: does not decline, written exactly like this
+    Антикитерский механизм
+
+* Write terms in the **base form** (nominative, singular). Cases, genders and numbers are handled by cutting the
+  endings (a short list of Russian endings; no dictionary): `Ашшурбанипала`, `Ашшурбанипалу`, `табличками` are found.
+  The ending that was heard is put back on the term. Irregular forms ("табличек") are left as they are.
+* Terms that are too short (stem of less than 4-5 letters) are skipped: they cannot be told from ordinary words.
+* Files starting with `_` (for example `_inbox.txt`) are always in use; others are in use when the text is about
+  their topic (below).
+
+## 3. How it decides
+
+1. The terms of **all** files are looked for in the text of the captions *exactly* (by stems). A file whose terms are
+   met at least twice (two different terms) in the text, or once in the **title of the video**, is the topic of the video.
+2. A word (or two-three words in a row) that sounds like a term is replaced when the similarity ("by ear": voiced and
+   unvoiced consonants, unstressed vowels, doubled letters are made equal) is at least `YTCMS_GLOSSARY_SCORE` (0.80) for
+   a term of a topic in use, `YTCMS_GLOSSARY_SCORE_OTHER` (0.90) for the other topics; short terms need 0.05 more.
+3. A word that is already right (any form of a term, a derivative like "вавилонский" for "Вавилон", another term) is not touched.
+   A word split by the recognizer ("ашур бани пал") is joined; one letter words ("в", "и") are never joined.
+4. Tags (`<v ..>`, `<c.x>`), timing, cue ids are not touched; a term is looked for inside one line of a cue.
+
+The report (the editor shows it after the run, the same data is in `<name>.glossary.json`) lists every replacement with
+the time, the old and new text, the term, its topic, the score and the answer of the model. Check it at least in the
+beginning: raise the thresholds if there are false replacements, add `!` or remove a term that is too similar to an
+ordinary word.
+
+## 4. Optional check by a local model
+
+Doubtful replacements (score below 0.93) can be confirmed by a small local model through **llama.cpp `llama-server`**
+(OpenAI-compatible API). It is called only for these cases (at most 300 per job) with a short yes/no question; "no"
+cancels the replacement, no answer / an error leaves the decision to the score. Switch it on:
+
+    YTCMS_GLOSSARY_LLM_URL=http://127.0.0.1:8081
+
+`llama-server` is a separate program (not a part of ytcms): it can be the same `qwen-fast` instance that ytdesc uses
+(any host that the ytcms server can reach; the ytdesc and ytcms servers do not have to be the same machine), or one
+started for ytcms only. One `llama-server` serves **one model**; several models = several instances on different ports,
+llama.cpp itself is the same binary. If ytcms is on another server and you want the check there, install llama.cpp on it:
+
+    sudo dnf install -y git cmake gcc-c++ make          # Debian/Ubuntu: apt install git cmake g++ make
+    git clone https://github.com/ggml-org/llama.cpp /opt/llama.cpp
+    cd /opt/llama.cpp && cmake -B build && cmake --build build --config Release -j"$(nproc)" -t llama-server
+    mkdir -p /opt/ytcms/models
+    wget https://huggingface.co/Qwen/Qwen2.5-3B-Instruct-GGUF/resolve/main/qwen2.5-3b-instruct-q4_k_m.gguf \
+         -O /opt/ytcms/models/qwen2.5-3b-instruct-q4_k_m.gguf
+
+`/etc/systemd/system/llama-ytcms.service` (ctx 4096 is plenty: the prompts are short):
+
+    [Unit]
+    Description=llama-server for the ytcms glossary check
+    After=network.target
+    [Service]
+    ExecStart=/opt/llama.cpp/build/bin/llama-server --sleep-idle-seconds 300 \
+      -m /opt/ytcms/models/qwen2.5-3b-instruct-q4_k_m.gguf --host 127.0.0.1 --port 8085 \
+      --ctx-size 4096 --parallel 1 --threads 4 --reasoning-format none
+    Nice=10
+    Restart=on-failure
+    [Install]
+    WantedBy=multi-user.target
+
+    systemctl daemon-reload && systemctl enable --now llama-ytcms
+    curl -s http://127.0.0.1:8085/health            # {"status":"ok"}
+
+then `YTCMS_GLOSSARY_LLM_URL=http://127.0.0.1:8085` in `.env` and restart ytcms. `--sleep-idle-seconds` unloads the model
+from RAM when it is not used (the first request after that is slower). More about llama.cpp (CPU flags, memory,
+models): `install/LLAMA.md` of the ytdesc repository. The model is optional: without it the corrections work the same,
+only without the veto of the doubtful ones.
+
+## 5. Install checklist
+
+1. Update ytcms (`git pull`), restart the service. The same `proto/ytcms.proto` stubs must be on the site side.
+2. Create the glossary repository (once), put `<topic>.txt` files into it, push.
+3. On every ytcms server: `git clone <glossary repo> /opt/ytcms/ytglossary`.
+4. (optional) llama-server and `YTCMS_GLOSSARY_LLM_URL`.
+5. Check: in the editor press **Correct terms** on a text with a known mistake.

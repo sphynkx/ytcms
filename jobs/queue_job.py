@@ -6,7 +6,7 @@ import threading
 import asyncio
 import tempfile
 import subprocess
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from config import get_settings
 from jobs.storage import storage
@@ -15,6 +15,7 @@ from provider.diarization_prv import get_diarizer, diarization_available
 from utils.diarize_ut import label_vtt_text, Turn
 from utils.normalize_ut import normalize_vtt, Params as NormParams
 from utils.audio_ut import WavFile
+from utils.glossary_ut import Params as GlosParams, correct_vtt, llm_check_factory, load_glossary
 from utils.claim_ut import JobStopped, read_claim, superseded, write_claim, claim_rel
 
 from utils.ytstorage_client import download_to_file, mkdirs, upload_bytes
@@ -220,7 +221,9 @@ class JobQueue:
         mode = opts.get("diarize_mode") or "transcribe"
         label_only = mode == "label"
         normalize_only = mode == "normalize"
-        want_diarize = (bool(opts.get("diarize")) or label_only) and not normalize_only
+        glossary_only = mode == "glossary"
+        text_only = label_only or normalize_only or glossary_only      # no recognition: meta without model fields
+        want_diarize = (bool(opts.get("diarize")) or label_only) and not (normalize_only or glossary_only)
 
         # recognition quality options (see server/service_impl_srvr.py)
         hard = opts.get("asr_profile") == "hard"
@@ -250,17 +253,18 @@ class JobQueue:
         old_vtt_abs = os.path.join(tmpdir, "existing.vtt")
 
         try:
-            # 1) download
-            download_to_file(
-                address=src_address,
-                tls=src_tls,
-                token=src_token,
-                rel_path=src_rel_path,
-                dst_abs=src_video_abs,
-            )
+            if not glossary_only:                 # the glossary mode works with the text only
+                # 1) download
+                download_to_file(
+                    address=src_address,
+                    tls=src_tls,
+                    token=src_token,
+                    rel_path=src_rel_path,
+                    dst_abs=src_video_abs,
+                )
 
-            # 2) extract audio
-            _ffmpeg_extract_audio(src_video_abs, audio_abs)
+                # 2) extract audio
+                _ffmpeg_extract_audio(src_video_abs, audio_abs)
 
             start_time = time.time()
 
@@ -268,8 +272,30 @@ class JobQueue:
             dz_info: Dict[str, Any] = {"requested": want_diarize, "diarized": False, "speakers": 0, "error": ""}
             meta: Dict[str, Any] = {}
             norm_info: Optional[Dict[str, Any]] = None
+            glos_info: Optional[Dict[str, Any]] = None
 
-            if normalize_only:
+            if glossary_only:
+                # ---- glossary mode: terms of the glossary instead of similar-sounding words, text only ----
+                storage.update_status(job_id, percent=5)
+                label_in = _norm_rel(opts.get("label_vtt_rel_path") or "")
+                download_to_file(address=out_address, tls=out_tls, token=out_token, rel_path=label_in, dst_abs=old_vtt_abs)
+                with open(old_vtt_abs, "rb") as f:
+                    old_raw = f.read()
+                backup_rel = _norm_rel(opts.get("backup_rel_path") or "")
+                self._check_cancel(job_id)
+                self._check_claim(job_id, address=out_address, tls=out_tls, token=out_token,
+                                  captions_dir=captions_dir, created_at=created_at)
+                if backup_rel and backup_rel != label_in:
+                    # the version before the run (the user's text) is kept every time
+                    upload_bytes(address=out_address, tls=out_tls, token=out_token,
+                                 rel_path=backup_rel, payload=old_raw, overwrite=True)
+                    logger.info(f"job_id={job_id}: backup written to {backup_rel}")
+                storage.update_status(job_id, percent=20)
+                vtt_payload, glos_info = self._glossary(job_id, old_raw.decode("utf-8-sig", "replace"), opts)
+                meta = {"lang": lang_req}
+                storage.update_status(job_id, percent=95)
+
+            elif normalize_only:
                 # ---- normalize mode: no Whisper, no diarization: clean up hand-edited captions ----
                 storage.update_status(job_id, percent=5)
                 label_in = _norm_rel(opts.get("label_vtt_rel_path") or "")
@@ -410,6 +436,16 @@ class JobQueue:
                 if not vtt_payload.endswith("\n"):
                     vtt_payload += "\n"
 
+                # 3a) terms of the glossary (optional). A problem here must never lose the recognition.
+                if opts.get("glossary"):
+                    try:
+                        vtt_payload, glos_info = self._glossary(job_id, vtt_payload, opts)
+                    except JobStopped:
+                        raise
+                    except Exception as e:
+                        logger.error(f"job_id={job_id}: glossary correction failed, captions kept as recognized: {e}")
+                        glos_info = {"error": str(e)[:300]}
+
                 # 3b) speaker labelling. Transcription took the longest time, so a diarization
                 # problem must never lose it: on any error we keep the plain captions.
                 if want_diarize:
@@ -441,9 +477,9 @@ class JobQueue:
             meta_obj = {
                 "video_id": video_id,
                 "lang": (meta.get("lang") if isinstance(meta, dict) else None) or lang_req,
-                "model": meta.get("model") if isinstance(meta, dict) and meta.get("model") else (None if (label_only or normalize_only) else settings.model),
-                "device": meta.get("device") if isinstance(meta, dict) and meta.get("device") else (None if (label_only or normalize_only) else settings.device),
-                "compute_type": meta.get("compute_type") if isinstance(meta, dict) and meta.get("compute_type") else (None if (label_only or normalize_only) else settings.compute_type),
+                "model": meta.get("model") if isinstance(meta, dict) and meta.get("model") else (None if text_only else settings.model),
+                "device": meta.get("device") if isinstance(meta, dict) and meta.get("device") else (None if text_only else settings.device),
+                "compute_type": meta.get("compute_type") if isinstance(meta, dict) and meta.get("compute_type") else (None if text_only else settings.compute_type),
                 "duration_sec": float(meta.get("duration_sec")) if isinstance(meta, dict) and meta.get("duration_sec") else None,
                 "task": task,
                 "mode": mode,
@@ -454,10 +490,12 @@ class JobQueue:
                 meta_obj["hallucinations_removed"] = int(meta.get("hallucinations_removed") or 0)
             if isinstance(meta, dict) and meta.get("gap_fill"):
                 meta_obj["gap_fill"] = meta["gap_fill"]
-            if not label_only and not normalize_only:
+            if not text_only:
                 meta_obj["asr"] = {k: opts[k] for k in ("asr_profile", "cond_prev", "vad", "temperature", "fill_gaps", "denoise") if k in opts}
             if norm_info is not None:
                 meta_obj["normalize"] = norm_info
+            if glos_info is not None:
+                meta_obj["glossary"] = glos_info
             if want_diarize:
                 spec = self._model_spec(opts)
                 meta_obj["diarization"] = dict(dz_info, backend=settings.diarize_backend,
@@ -503,6 +541,26 @@ class JobQueue:
                 shutil.rmtree(tmpdir, ignore_errors=True)
             except Exception:
                 pass
+
+    def _glossary(self, job_id: str, vtt_text: str, opts: Dict[str, Any]) -> Tuple[str, Dict[str, Any]]:
+        """Corrects the terms of the glossary; returns (new text, report)."""
+        g = load_glossary(settings.glossary_dir)
+        if not g.terms:
+            logger.warning(f"job_id={job_id}: glossary is empty ({settings.glossary_dir}), nothing to correct")
+            return vtt_text, {"terms": 0, "topics": [], "active_topics": [], "changes_total": 0, "changes": [],
+                              "warning": "the glossary of this server is empty"}
+        llm = None
+        if settings.glossary_llm_url and opts.get("glossary_llm", True):
+            inner = llm_check_factory(settings.glossary_llm_url, settings.glossary_llm_model, settings.glossary_llm_timeout)
+
+            def llm(before, after, term, _inner=inner):
+                self._check_cancel(job_id)
+                return _inner(before, after, term)
+        prm = GlosParams(score_active=settings.glossary_score, score_other=settings.glossary_score_other)
+        new_text, rep = correct_vtt(vtt_text, g, opts.get("glossary_title") or "", prm, llm)
+        logger.info(f"job_id={job_id}: glossary: {rep['changes_total']} replacements, topics in use "
+                    f"{rep['active_topics']}, rejected by the model {rep['rejected_by_model']}")
+        return new_text, rep
 
     def _format_timestamp(self, seconds: float):
         hours = int(seconds // 3600)

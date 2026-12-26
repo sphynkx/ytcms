@@ -35,3 +35,8 @@ storage/*
 
 *.webm
 install/*.webm
+
+# Glossary of terms: a SEPARATE git repository is cloned into this directory (see install/GLOSSARY.md).
+# This repository keeps only the empty directory.
+/ytglossary/*
+!/ytglossary/.gitempty

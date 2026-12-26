@@ -15,6 +15,7 @@ from proto import ytcms_pb2, ytcms_pb2_grpc
 
 from utils.ytstorage_client import remove as storage_remove
 from utils.claim_ut import write_claim
+from utils.glossary_ut import load_glossary
 from provider.diarization_prv import diarization_available, diarization_models
 
 settings = get_settings()
@@ -60,6 +61,11 @@ def _has_dotdot(p: str) -> bool:
 #   diarize_mode="normalize": like "label" (label_vtt_rel_path, label_out_rel_path, backup_rel_path,
 #                      allow_overwrite) but the captions are cleaned up: "+"/"-" cues, splitting, timing;
 #                      norm_max_chars / norm_max_sec tune the splitting
+#   diarize_mode="glossary": text only (no audio): the terms of the glossary (ytglossary/) are put in place of
+#                      the similar-sounding words; same paths as "normalize" (backup_rel_path, allow_overwrite)
+#   glossary           bool   transcribe mode: the same correction as the last step of the generation
+#   glossary_title     str    title of the video (helps to pick the topic of the glossary)
+#   glossary_llm       bool   use the model check of doubtful replacements when YTCMS_GLOSSARY_LLM_URL is set (default true)
 #   diarize_model      str    id of the embedding model (Info label "diarization_models"); default = the service default
 def _options_from_request(request: ytcms_pb2.SubmitJobRequest) -> Dict[str, Any]:
     if not request.HasField("options"):
@@ -107,6 +113,13 @@ def _options_from_request(request: ytcms_pb2.SubmitJobRequest) -> Dict[str, Any]
                 out["temperature"] = vals[0] if len(vals) == 1 else vals
         except (TypeError, ValueError):
             pass
+    # glossary correction of terms
+    if raw.get("glossary") not in (None, ""):
+        out["glossary"] = str(raw.get("glossary")).strip().lower() in ("1", "true", "yes", "on")
+    if raw.get("glossary_llm") not in (None, ""):
+        out["glossary_llm"] = str(raw.get("glossary_llm")).strip().lower() in ("1", "true", "yes", "on")
+    if raw.get("glossary_title"):
+        out["glossary_title"] = str(raw["glossary_title"]).strip()[:300]
     # normalization (mode "normalize")
     if raw.get("norm_anchor") not in (None, ""):
         out["norm_anchor"] = str(raw.get("norm_anchor")).strip().lower() in ("1", "true", "yes", "on")
@@ -220,7 +233,7 @@ class CaptionsServiceImpl(ytcms_pb2_grpc.CaptionsServiceServicer):
             # Optional job options (diarization etc.)
             opts = _options_from_request(request)
             mode = opts.get("diarize_mode") or "transcribe"
-            if mode not in ("transcribe", "label", "normalize"):
+            if mode not in ("transcribe", "label", "normalize", "glossary"):
                 return ytcms_pb2.JobAck(accepted=False, reused=False, message=f"unknown diarize_mode: {mode}")
 
             if opts.get("diarize_model") and (opts.get("diarize") or mode == "label"):
@@ -230,7 +243,11 @@ class CaptionsServiceImpl(ytcms_pb2_grpc.CaptionsServiceServicer):
                         accepted=False, reused=False,
                         message=f"unknown diarization model: {opts['diarize_model']} (available: {', '.join(ids) or 'none'})")
 
-            if mode in ("label", "normalize"):
+            if mode == "glossary" and not load_glossary(settings.glossary_dir).terms:
+                return ytcms_pb2.JobAck(accepted=False, reused=False,
+                                        message="the glossary of this server is empty (see YTCMS_GLOSSARY_DIR, README)")
+
+            if mode in ("label", "normalize", "glossary"):
                 if mode == "label":
                     ok, why = diarization_available()
                     if not ok:
@@ -252,7 +269,7 @@ class CaptionsServiceImpl(ytcms_pb2_grpc.CaptionsServiceServicer):
                 stem = label_out[:-4] if label_out.lower().endswith(".vtt") else label_out
                 # in-place labelling must not clobber the Whisper meta (model, language) of the same captions
                 if label_out == label_in:
-                    meta_rel = f"{stem}.diarization.json" if mode == "label" else f"{stem}.normalize.json"
+                    meta_rel = {"label": f"{stem}.diarization.json", "glossary": f"{stem}.glossary.json"}.get(mode, f"{stem}.normalize.json")
                 else:
                     meta_rel = f"{stem}.meta.json"
 
