@@ -332,6 +332,8 @@ def ending_ok(base: str, heard_ending: str) -> bool:
         return e in _NOUN_Y
     if b[-1] in "оеиыуюэ":
         return True
+    if e == "и" and b[-1] in "гкхжшчщц":
+        return True                                   # "пеласг" -> "пеласги", "грек" -> "греки"
     return e in _NOUN_M
 
 
@@ -368,7 +370,10 @@ def _rebuild(words: Sequence[str], term: Term) -> Optional[str]:
 
 class Params:
     def __init__(self, score_active: float = 0.80, score_other: float = 0.90, llm_sure: float = 0.93,
-                 llm_max_calls: int = 300, max_report: int = 300, fix_case: bool = True, fix_spaces: bool = True):
+                 llm_max_calls: int = 300, max_report: int = 300, fix_case: bool = True, fix_spaces: bool = True,
+                 fix_sentences: bool = True, fix_ellipsis: bool = True):
+        self.fix_sentences = fix_sentences        # a capital letter after . ! ? (and ...)
+        self.fix_ellipsis = fix_ellipsis          # an ellipsis counts as the end of a sentence too
         self.fix_case = fix_case                  # a term written in lower case is capitalized as in the glossary
         self.fix_spaces = fix_spaces              # "какой -то" -> "какой-то"
         self.score_active = score_active
@@ -504,18 +509,66 @@ def _case_fix(words: Sequence[str], term: "Term") -> Optional[str]:
     return new
 
 
+_ABBR = {"т", "д", "п", "е", "г", "гг", "в", "вв", "др", "пр", "руб", "тыс", "млн", "млрд", "см", "стр", "рис", "напр",
+         "им", "ул", "оз", "св", "проф", "акад", "доц", "ср", "см", "ок", "коп", "мин", "сек", "ч", "кв", "куб", "пос",
+         "обл", "р", "нач", "гл", "табл", "прим", "англ", "лат", "греч", "букв", "т.е", "т.д", "т.п", "и.о", "н.э"}
+_Q_CLOSE = "\"'»”)\\]"
+_Q_OPEN = "\"'«“("
+_SENT_INNER = re.compile(r"(\S*?)([.!?…]+)([" + _Q_CLOSE + r"]*)(\s+)([" + _Q_OPEN + r"\-–—]*)([а-яё])")
+_SENT_END = re.compile(r"(\S*?)([.!?…]+)[" + _Q_CLOSE + r"]*\s*$")
+_SENT_START = re.compile(r"^([\s" + _Q_OPEN + r"\-–—]*)([а-яё])")
+
+
+def _ends_sentence(before: str, mark: str, ellipsis_ok: bool) -> bool:
+    """Is this really the end of a sentence (not an abbreviation, an initial or a pause "...")?"""
+    if len(mark) > 1 and set(mark) == {"."} or "…" in mark:
+        return ellipsis_ok
+    if mark != ".":
+        return True                                   # ! ? !? are clear
+    w = before.lower().strip("«“(\"'")
+    if "." in w or len(w) <= 1 or w in _ABBR:
+        return False                                  # "т.д.", "г.", "А. С. Пушкин"
+    return True
+
+
+def fix_sentence_case(text: str, prev_ended: bool, ellipsis_ok: bool = True) -> Tuple[str, int, bool]:
+    """A word after the end of a sentence starts with a capital letter. `prev_ended`: the text before this one
+    (the previous cue) ended a sentence. Returns (text, number of fixes, does this text end a sentence)."""
+    n = 0
+    if prev_ended:
+        m = _SENT_START.match(text)
+        if m:
+            text = text[:m.start(2)] + m.group(2).upper() + text[m.end(2):]
+            n += 1
+
+    def sub(m):
+        nonlocal n
+        if not _ends_sentence(m.group(1), m.group(2), ellipsis_ok):
+            return m.group(0)
+        n += 1
+        return m.group(0)[:-1] + m.group(6).upper()
+
+    text = _SENT_INNER.sub(sub, text)
+    m = _SENT_END.search(text.rstrip())
+    ended = bool(m) and _ends_sentence(m.group(1), m.group(2), ellipsis_ok)
+    return text, n, ended
+
+
 def _finish(texts: List[str], segs: Sequence[Tuple[str, float]], rep: Dict[str, Any], p: "Params") -> List[str]:
-    """Spaces before a hyphen, after the replacements."""
-    if not p.fix_spaces:
-        return texts
+    """Spaces before a hyphen and capitals after the end of a sentence, after the replacements."""
     res = []
+    prev_ended = False
     for text, (_s, t0) in zip(texts, segs):
-        text, done = fix_hyphen_spaces(text)
-        for old, new in done:
-            rep["space_fixes"] += 1
-            if len(rep["changes"]) < p.max_report:
-                rep["changes"].append({"t": round(float(t0), 2), "from": old, "to": new, "term": "", "topic": "",
-                                       "score": 1.0, "kind": "space", "model": None})
+        if p.fix_spaces:
+            text, done = fix_hyphen_spaces(text)
+            for old, new in done:
+                rep["space_fixes"] += 1
+                if len(rep["changes"]) < p.max_report:
+                    rep["changes"].append({"t": round(float(t0), 2), "from": old, "to": new, "term": "", "topic": "",
+                                           "score": 1.0, "kind": "space", "model": None})
+        if p.fix_sentences:
+            text, n, prev_ended = fix_sentence_case(text, prev_ended, p.fix_ellipsis)
+            rep["sentence_fixes"] += n
         res.append(text)
     return res
 
@@ -530,7 +583,7 @@ def correct_text_segments(segs: Sequence[Tuple[str, float]], g: Glossary, title:
     p = params or Params()
     rep: Dict[str, Any] = {"terms": len(g.terms), "topics": list(g.topics), "active_topics": [],
                            "changes_total": 0, "rejected_by_model": 0, "model_used": bool(llm), "changes": [], "rejected": [],
-                           "case_fixes": 0, "space_fixes": 0}
+                           "case_fixes": 0, "space_fixes": 0, "sentence_fixes": 0}
     texts = [s for s, _t in segs]
     if not g.terms:
         return _finish(list(texts), segs, rep, p), rep

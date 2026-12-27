@@ -132,6 +132,8 @@ class Settings:
         self.glossary_llm_sure = min(1.01, max(0.5, float(os.getenv("YTCMS_GLOSSARY_LLM_SURE", "0.90"))))
         self.glossary_fix_case = os.getenv("YTCMS_GLOSSARY_FIX_CASE", "true").strip().lower() in ("1", "true", "yes", "on")
         self.glossary_fix_spaces = os.getenv("YTCMS_GLOSSARY_FIX_SPACES", "true").strip().lower() in ("1", "true", "yes", "on")
+        self.glossary_fix_sentences = os.getenv("YTCMS_GLOSSARY_FIX_SENTENCES", "true").strip().lower() in ("1", "true", "yes", "on")
+        self.glossary_fix_ellipsis = os.getenv("YTCMS_GLOSSARY_FIX_ELLIPSIS", "true").strip().lower() in ("1", "true", "yes", "on")
         self.glossary_llm_timeout = max(2.0, float(os.getenv("YTCMS_GLOSSARY_LLM_TIMEOUT", "20")))
 
         # Progress euristics when duration == 0

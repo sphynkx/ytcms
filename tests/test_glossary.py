@@ -278,7 +278,7 @@ def test_notes_homonyms_and_case(tmp_path):
     text = "Афина и Афины, в Афинах и про Афину."
     assert G.correct_text_segments([(text, 0)], g)[0] == [text]
     # spelling variants that sound alike are corrected; a name keeps its capital letter, a common word its lowercase
-    out, _ = G.correct_text_segments([("Астралябия лежала рядом. астролябиями мерили, кёбекли тепе рядом.", 0)], g)
+    out, _ = G.correct_text_segments([("Астралябия лежала рядом, астролябиями мерили, кёбекли тепе рядом.", 0)], g)
     assert out[0].startswith("Астролябия лежала")            # sentence start: capital
     assert "астролябиями мерили" in out[0]                    # right already
     assert "Гёбекли-Тепе рядом" in out[0]                     # the name is capitalized although it was heard in lowercase
@@ -362,3 +362,38 @@ def test_letter_case_and_hyphen_spaces(tmp_path):
     g2 = G.load_glossary(str(d))
     out3, _ = G.correct_vtt("WEBVTT\n\n00:00:01.000 --> 00:00:04.000\nМы живём в мире и на земле.\n", g2, title="")
     assert "в мире и на земле" in out3
+
+
+def test_sentence_starts():
+    f = G.fix_sentence_case
+    assert f("Это так. а вот т.д. и т.п. потом г. москва! ну да... и что? «ага» тоже.", False)[0] == \
+        "Это так. А вот т.д. и т.п. потом г. москва! Ну да... И что? «Ага» тоже."
+    assert f("и вот так", True)[0] == "И вот так" and f("и вот так", False)[0] == "и вот так"
+    assert f("ну да... и что", False, ellipsis_ok=False)[0] == "ну да... и что"
+    assert f("Пушкин А. С. и другие.", False)[2] is True and f("так, т.д.", False)[2] is False
+    assert f("iPhone это. iPad тоже", False)[0] == "iPhone это. iPad тоже"           # Latin words are left alone
+
+
+def test_sentence_starts_across_cues(tmp_path):
+    d = tmp_path / "gl"
+    d.mkdir()
+    (d / "a.txt").write_text("Платон\n", encoding="utf-8")
+    g = G.load_glossary(str(d))
+    vtt = ("WEBVTT\n\n00:00:01.000 --> 00:00:03.000\nПлатон писал об этом.\n\n"
+           "00:00:03.000 --> 00:00:05.000\nа потом, как всегда,\nвсё забыл.\n\n"
+           "00:00:05.000 --> 00:00:07.000\nи ушёл\n")
+    out, rep = G.correct_vtt(vtt, g)
+    assert "\nА потом, как всегда,\nвсё забыл.\n" in out and "\nИ ушёл" in out
+    assert rep["sentence_fixes"] == 2
+    out2, _ = G.correct_vtt(vtt, g, params=G.Params(fix_sentences=False))
+    assert out2 == vtt
+
+
+def test_plural_forms_of_a_term(tmp_path):
+    d = tmp_path / "gl"
+    d.mkdir()
+    (d / "a.txt").write_text("Пеласг\nПлатон\n", encoding="utf-8")
+    g = G.load_glossary(str(d))
+    vtt = "WEBVTT\n\n00:00:01.000 --> 00:00:03.000\nПлатон писал о пеласгах и пеласги жили там, где пелазги.\n"
+    out, _ = G.correct_vtt(vtt, g, title="Платон Пеласг")
+    assert "о Пеласгах и Пеласги жили" in out and "где Пеласги." in out

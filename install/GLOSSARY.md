@@ -140,5 +140,18 @@ Besides the replacements the correction does two more safe things (both can be s
   "какой-то", "более-менее", "10-20%". A dash of a dialogue ("- Да") and a spaced dash between words are not touched.
   This works with any non-empty glossary, whatever its topics.
 
+- **Capital after the end of a sentence** (`YTCMS_GLOSSARY_FIX_SENTENCES`, default true): a Cyrillic word after `.` `!` `?` gets a capital letter, also
+  in the first line of the next cue ("...было так." / "а потом..." -> "А потом"). So during the manual editing it is enough to put the
+  dots where they belong, the letter case follows. Skipped: abbreviations (т.д., т.е., г., тыс., рис. ...) and initials (А. С. Пушкин),
+  Latin words (iPhone). An ellipsis counts as the end of a sentence (`YTCMS_GLOSSARY_FIX_ELLIPSIS`, default true); the recognizer also puts "..."
+  in the middle of a phrase after a pause, such a word is capitalized too - switch it off if it happens often.
+
+**Common names** (Петербург, Москва, Европа): put them into a file that starts with `_` (e.g. `_common.txt`): such files are always in use
+for the letter case, whatever the topic of the video. Write only unambiguous words: "Надежда", "Вера", "Мир" or "Роза" would get
+a capital letter everywhere. Adjectives (русский, московский) are written with a small letter in Russian, they do not belong there.
+
+**Plural-only words**: write the singular if it exists ("Пеласг" covers пеласги, пеласгов, пеласгам); a word that has no singular
+("ножницы") is written as it is. If the plural has another stem (человек - люди), write both lines.
+
 What the glossary cannot do: choose another form of a word ("атланта" -> "атлантов"), fix words that are not in it
-(Петербург), and change punctuation or the case of the first letter of a sentence.
+(Петербург), and change punctuation (only the capital after a sentence end is put).
