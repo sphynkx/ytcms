@@ -371,6 +371,7 @@ def test_sentence_starts():
     assert f("и вот так", True)[0] == "И вот так" and f("и вот так", False)[0] == "и вот так"
     assert f("ну да... и что", False, ellipsis_ok=False)[0] == "ну да... и что"
     assert f("Пушкин А. С. и другие.", False)[2] is True and f("так, т.д.", False)[2] is False
+    assert f("ну да… и что.. и всё", False)[0] == "ну да… и что.. И всё"        # U+2026 is a pause, ".." the end
     assert f("iPhone это. iPad тоже", False)[0] == "iPhone это. iPad тоже"           # Latin words are left alone
 
 

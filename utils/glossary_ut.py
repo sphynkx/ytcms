@@ -521,10 +521,12 @@ _SENT_START = re.compile(r"^([\s" + _Q_OPEN + r"\-–—]*)([а-яё])")
 
 def _ends_sentence(before: str, mark: str, ellipsis_ok: bool) -> bool:
     """Is this really the end of a sentence (not an abbreviation, an initial or a pause "...")?"""
-    if len(mark) > 1 and set(mark) == {"."} or "…" in mark:
-        return ellipsis_ok
-    if mark != ".":
+    if "!" in mark or "?" in mark:
         return True                                   # ! ? !? are clear
+    if "…" in mark:
+        return False                                  # the single character U+2026: a pause inside a sentence
+    if len(mark) > 1:
+        return ellipsis_ok                            # ".." and "...": the end of a sentence
     w = before.lower().strip("«“(\"'")
     if "." in w or len(w) <= 1 or w in _ABBR:
         return False                                  # "т.д.", "г.", "А. С. Пушкин"

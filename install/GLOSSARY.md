@@ -143,8 +143,9 @@ Besides the replacements the correction does two more safe things (both can be s
 - **Capital after the end of a sentence** (`YTCMS_GLOSSARY_FIX_SENTENCES`, default true): a Cyrillic word after `.` `!` `?` gets a capital letter, also
   in the first line of the next cue ("...было так." / "а потом..." -> "А потом"). So during the manual editing it is enough to put the
   dots where they belong, the letter case follows. Skipped: abbreviations (т.д., т.е., г., тыс., рис. ...) and initials (А. С. Пушкин),
-  Latin words (iPhone). An ellipsis counts as the end of a sentence (`YTCMS_GLOSSARY_FIX_ELLIPSIS`, default true); the recognizer also puts "..."
-  in the middle of a phrase after a pause, such a word is capitalized too - switch it off if it happens often.
+  Latin words (iPhone). Ellipsis: `..` and `...` (as the recognizer writes it) end a sentence
+  (`YTCMS_GLOSSARY_FIX_ELLIPSIS`, default true); the single character `…` (U+2026) is a pause INSIDE a sentence and gives no capital.
+  So where a pause is in the middle of a phrase, put `…` when editing (or switch the ellipsis rule off).
 
 **Common names** (Петербург, Москва, Европа): put them into a file that starts with `_` (e.g. `_common.txt`): such files are always in use
 for the letter case, whatever the topic of the video. Write only unambiguous words: "Надежда", "Вера", "Мир" or "Роза" would get
