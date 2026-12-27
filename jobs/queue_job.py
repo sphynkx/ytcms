@@ -557,10 +557,12 @@ class JobQueue:
                 self._check_cancel(job_id)
                 return _inner(before, after, term)
         prm = GlosParams(score_active=settings.glossary_score, score_other=settings.glossary_score_other,
-                         llm_sure=settings.glossary_llm_sure)
+                         llm_sure=settings.glossary_llm_sure, fix_case=settings.glossary_fix_case,
+                         fix_spaces=settings.glossary_fix_spaces)
         new_text, rep = correct_vtt(vtt_text, g, opts.get("glossary_title") or "", prm, llm)
-        logger.info(f"job_id={job_id}: glossary: {rep['changes_total']} replacements, topics in use "
-                    f"{rep['active_topics']}, rejected by the model {rep['rejected_by_model']}")
+        logger.info(f"job_id={job_id}: glossary: {rep['changes_total']} replacements, {rep.get('case_fixes', 0)} letter case, "
+                    f"{rep.get('space_fixes', 0)} spaces, topics in use {rep['active_topics']}, "
+                    f"rejected by the model {rep['rejected_by_model']}")
         return new_text, rep
 
     def _format_timestamp(self, seconds: float):

@@ -127,3 +127,18 @@ If it rejects right replacements, lower `YTCMS_GLOSSARY_LLM_SURE` (fewer questio
 3. On every ytcms server: `git clone <glossary repo> /opt/ytcms/ytglossary`.
 4. (optional) llama-server and `YTCMS_GLOSSARY_LLM_URL`.
 5. Check: in the editor press **Correct terms** on a text with a known mistake.
+
+## Letter case and spaces before a hyphen
+
+Besides the replacements the correction does two more safe things (both can be switched off in `.env`):
+
+- **Letter case** (`YTCMS_GLOSSARY_FIX_CASE`, default true): a word that is already right but written in lower case where the
+  glossary writes it with a capital ("в атлантиде", "в египте" with `Атлантида`, `Египет` in the glossary) gets the capital.
+  Only the terms of the topics in use are touched, so ordinary words ("мир", "земля") are safe in other topics.
+  Terms you need in lower case must be written in lower case in the glossary.
+- **Spaces before a hyphen** (`YTCMS_GLOSSARY_FIX_SPACES`, default true): the recognizer's "какой -то", "более -менее", "10 -20%" become
+  "какой-то", "более-менее", "10-20%". A dash of a dialogue ("- Да") and a spaced dash between words are not touched.
+  This works with any non-empty glossary, whatever its topics.
+
+What the glossary cannot do: choose another form of a word ("атланта" -> "атлантов"), fix words that are not in it
+(Петербург), and change punctuation or the case of the first letter of a sentence.

@@ -368,7 +368,9 @@ def _rebuild(words: Sequence[str], term: Term) -> Optional[str]:
 
 class Params:
     def __init__(self, score_active: float = 0.80, score_other: float = 0.90, llm_sure: float = 0.93,
-                 llm_max_calls: int = 300, max_report: int = 300):
+                 llm_max_calls: int = 300, max_report: int = 300, fix_case: bool = True, fix_spaces: bool = True):
+        self.fix_case = fix_case                  # a term written in lower case is capitalized as in the glossary
+        self.fix_spaces = fix_spaces              # "какой -то" -> "какой-то"
         self.score_active = score_active
         self.score_other = score_other
         self.llm_sure = llm_sure
@@ -449,6 +451,75 @@ def _topic_hits(g: Glossary, text: str) -> Counter:
     return Counter({k: len(v) for k, v in found.items()})
 
 
+_ALNUM = "0-9A-Za-zА-Яа-яЁё"
+_SPACE_HYPHEN = re.compile(r"(\S*[" + _ALNUM + r"]) -([" + _ALNUM + r"]\S*)")
+
+
+def fix_hyphen_spaces(text: str) -> Tuple[str, List[Tuple[str, str]]]:
+    """The recognizer often writes "какой -то", "более -менее", "10 -20%": the space before the hyphen is removed.
+    A dash of a dialogue ("- Да") and a spaced dash between words are not touched."""
+    done: List[Tuple[str, str]] = []
+    for _ in range(3):
+        def sub(m):
+            new = m.group(1) + "-" + m.group(2)
+            done.append((m.group(0), new))
+            return new
+        new_text = _SPACE_HYPHEN.sub(sub, text)
+        if new_text == text:
+            break
+        text = new_text
+    return text, done
+
+
+_FLEET = "еоё"
+
+
+def _exact_terms(g: "Glossary", words: Sequence[str]) -> List["Term"]:
+    """Terms the words are exactly (by stems); a single word may also be the term with a fleeting vowel."""
+    stems = tuple(stem_of(w) for w in words)
+    found = list(g.exact.get(stems, ()))
+    if not found and len(words) == 1 and len(stems[0]) >= 4:
+        st = stems[0]
+        for v in _FLEET:
+            found += [t for t in g.exact.get((st[:-1] + v + st[-1],), ()) if t.n == 1]
+    return found
+
+
+def _case_fix(words: Sequence[str], term: "Term") -> Optional[str]:
+    """The words of a term written in lower case where the glossary writes a capital: "в атлантиде" -> "в Атлантиде"."""
+    if term.n != len(words):
+        return None
+    out = []
+    changed = False
+    for h, t in zip(words, term.tokens):
+        if t[:1].isupper() and h[:1].islower():
+            h = h[:1].upper() + h[1:]
+            changed = True
+        out.append(h)
+    if not changed:
+        return None
+    new = out[0]
+    for sep, piece in zip(term.seps, out[1:]):
+        new += sep + piece
+    return new
+
+
+def _finish(texts: List[str], segs: Sequence[Tuple[str, float]], rep: Dict[str, Any], p: "Params") -> List[str]:
+    """Spaces before a hyphen, after the replacements."""
+    if not p.fix_spaces:
+        return texts
+    res = []
+    for text, (_s, t0) in zip(texts, segs):
+        text, done = fix_hyphen_spaces(text)
+        for old, new in done:
+            rep["space_fixes"] += 1
+            if len(rep["changes"]) < p.max_report:
+                rep["changes"].append({"t": round(float(t0), 2), "from": old, "to": new, "term": "", "topic": "",
+                                       "score": 1.0, "kind": "space", "model": None})
+        res.append(text)
+    return res
+
+
 def correct_text_segments(segs: Sequence[Tuple[str, float]], g: Glossary, title: str = "",
                           params: Optional[Params] = None,
                           llm: Optional[Callable[[str, str, str], Optional[bool]]] = None
@@ -458,10 +529,11 @@ def correct_text_segments(segs: Sequence[Tuple[str, float]], g: Glossary, title:
     """
     p = params or Params()
     rep: Dict[str, Any] = {"terms": len(g.terms), "topics": list(g.topics), "active_topics": [],
-                           "changes_total": 0, "rejected_by_model": 0, "model_used": bool(llm), "changes": [], "rejected": []}
+                           "changes_total": 0, "rejected_by_model": 0, "model_used": bool(llm), "changes": [], "rejected": [],
+                           "case_fixes": 0, "space_fixes": 0}
     texts = [s for s, _t in segs]
     if not g.terms:
-        return list(texts), rep
+        return _finish(list(texts), segs, rep, p), rep
 
     # which topics are in use: exact hits in the text and in the title
     hits = _topic_hits(g, "\n".join(texts))
@@ -477,10 +549,27 @@ def correct_text_segments(segs: Sequence[Tuple[str, float]], g: Glossary, title:
         toks = _tokens(text)
         cands: List[Tuple[float, int, int, Term]] = []     # score, first token, k, term
         exact_cover = set()
-        for i, k in _windows(text, toks):
+        wins = list(_windows(text, toks))
+        for i, k in wins:
             words = [toks[j][2] for j in range(i, i + k)]
             if g.exact.get(tuple(stem_of(w) for w in words)):
                 exact_cover.update(range(i, i + k))        # a correct term (or another term): leave it
+        case_picks: List[Tuple[int, int, str, Term, float]] = []
+        if p.fix_case:
+            used: set = set()
+            for i, k in sorted(wins, key=lambda w: -w[1]):
+                if any(j in used for j in range(i, i + k)):
+                    continue
+                words = [toks[j][2] for j in range(i, i + k)]
+                terms = [t for t in _exact_terms(g, words) if t.topic in active and t.n == k]
+                if not terms:
+                    continue
+                used.update(range(i, i + k))
+                new = _case_fix(words, terms[0])
+                if new and new != text[toks[i][0]:toks[i + k - 1][1]]:
+                    case_picks.append((toks[i][0], toks[i + k - 1][1], new, terms[0], 2.0))
+            for a, b, _n, _t, _s in case_picks:
+                exact_cover.update(j for j, tk in enumerate(toks) if tk[0] >= a and tk[1] <= b)
         for i, k in _windows(text, toks):
             if any(j in exact_cover for j in range(i, i + k)):
                 continue
@@ -520,11 +609,19 @@ def correct_text_segments(segs: Sequence[Tuple[str, float]], g: Glossary, title:
             taken.update(range(i, i + k))
             picks.append((toks[i][0], toks[i + k - 1][1], new, term, sc))
 
-        picks.sort()
+        picks += case_picks
+        picks.sort(key=lambda x: x[0])
         res = text
         for a, b, new, term, sc in reversed(picks):
             old = text[a:b]
             verdict: Optional[bool] = None
+            if sc >= 2.0:                              # only the letter case
+                res = res[:a] + new + res[b:]
+                rep["case_fixes"] += 1
+                if len(rep["changes"]) < p.max_report:
+                    rep["changes"].append({"t": round(float(t0), 2), "from": old, "to": new, "term": term.text,
+                                           "topic": term.topic, "score": 1.0, "kind": "case", "model": None})
+                continue
             if llm and sc < p.llm_sure and llm_calls < p.llm_max_calls:
                 llm_calls += 1
                 after = text[:a] + new + text[b:]
@@ -539,9 +636,10 @@ def correct_text_segments(segs: Sequence[Tuple[str, float]], g: Glossary, title:
             rep["changes_total"] += 1
             if len(rep["changes"]) < p.max_report:
                 rep["changes"].append({"t": round(float(t0), 2), "from": old, "to": new, "term": term.text,
-                                       "topic": term.topic, "score": round(sc, 2),
+                                       "topic": term.topic, "score": round(sc, 2), "kind": "term",
                                        "model": None if verdict is None else bool(verdict)})
         out.append(res)
+    out = _finish(out, segs, rep, p)
     rep["changes"].sort(key=lambda c: c["t"])
     rep["rejected"].sort(key=lambda c: c["t"])
     return out, rep

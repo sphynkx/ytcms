@@ -130,6 +130,8 @@ class Settings:
         self.glossary_llm_model = os.getenv("YTCMS_GLOSSARY_LLM_MODEL", "").strip()
         # replacements with a score from this value up are made without asking the model
         self.glossary_llm_sure = min(1.01, max(0.5, float(os.getenv("YTCMS_GLOSSARY_LLM_SURE", "0.90"))))
+        self.glossary_fix_case = os.getenv("YTCMS_GLOSSARY_FIX_CASE", "true").strip().lower() in ("1", "true", "yes", "on")
+        self.glossary_fix_spaces = os.getenv("YTCMS_GLOSSARY_FIX_SPACES", "true").strip().lower() in ("1", "true", "yes", "on")
         self.glossary_llm_timeout = max(2.0, float(os.getenv("YTCMS_GLOSSARY_LLM_TIMEOUT", "20")))
 
         # Progress euristics when duration == 0

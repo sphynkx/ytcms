@@ -74,7 +74,8 @@ def test_correction_keeps_endings_tags_and_right_words(gdir):
     assert "клинописных табличек" in out                       # a right word in an irregular form is left alone
     assert "вавилонская башня" in out                          # no term, nothing happens
     assert "00:00:05.000 --> 00:00:08.000" in out and out.startswith("WEBVTT")
-    assert rep["changes_total"] == len(rep["changes"]) >= 3
+    assert rep["changes_total"] + rep["case_fixes"] + rep["space_fixes"] == len(rep["changes"])
+    assert rep["changes_total"] >= 3
 
 
 def test_no_false_replacements_in_ordinary_text(gdir):
@@ -113,7 +114,7 @@ def test_model_check_veto_and_fallback(gdir):
         calls.append(term)
         return False
 
-    out, rep = G.correct_vtt(VTT, g, params=G.Params(llm_sure=1.01), llm=no)      # every change is checked
+    out, rep = G.correct_vtt(VTT, g, params=G.Params(llm_sure=1.01, fix_case=False), llm=no)      # every change is checked
     assert calls and rep["rejected_by_model"] == len(calls) and rep["changes_total"] == 0
     assert out == VTT
 
@@ -341,3 +342,23 @@ def test_wrong_ending_gives_no_replacement(gdir):
 def test_short_stem_forms_are_left_alone():
     assert G.same_word("стадия", "стадий") and G.same_word("стадиях", "стадий") and G.same_word("Критии", "Критий")
     assert not G.same_word("кстати", "стадий") and not G.same_word("слоны", "Солон")
+
+
+def test_letter_case_and_hyphen_spaces(tmp_path):
+    d = tmp_path / "gl"
+    d.mkdir()
+    (d / "atl.txt").write_text("Атлантида\nЕгипет\nПлатон\nСолон\n", encoding="utf-8")
+    g = G.load_glossary(str(d))
+    vtt = ("WEBVTT\n\n00:00:01.000 --> 00:00:04.000\nПлатон писал, что и в атлантиде поддерживали крышу.\n\n"
+           "00:00:05.000 --> 00:00:08.000\nЭто было в египте, какой -то более -менее, 10 -20% и - Да.\n")
+    out, rep = G.correct_vtt(vtt, g, title="Платон Атлантида Солон")
+    assert "в Атлантиде" in out and "в Египте" in out
+    assert "какой-то более-менее, 10-20%" in out and "и - Да" in out
+    assert rep["case_fixes"] == 2 and rep["space_fixes"] == 3
+    out2, rep2 = G.correct_vtt(vtt, g, "Платон Атлантида Солон", G.Params(fix_case=False, fix_spaces=False))
+    assert out2 == vtt and rep2["case_fixes"] == 0
+    # a topic that is not in use does not change the case of ordinary words
+    (d / "other.txt").write_text("Мир\nЗемля\n", encoding="utf-8")
+    g2 = G.load_glossary(str(d))
+    out3, _ = G.correct_vtt("WEBVTT\n\n00:00:01.000 --> 00:00:04.000\nМы живём в мире и на земле.\n", g2, title="")
+    assert "в мире и на земле" in out3
