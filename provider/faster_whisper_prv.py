@@ -11,6 +11,7 @@ from typing import Any, Dict, List, Tuple, Optional, Callable
 from faster_whisper import WhisperModel
 from config import get_settings
 from utils.hallucination_ut import HallucinationFilter
+from utils.mem_ut import mem_line, release_memory
 
 # Try import fastText (optional). If unavailable, LID is disabled.
 try:
@@ -750,7 +751,9 @@ class FasterWhisperProvider:
                     os.remove(wav)
                 except OSError:
                     pass
-                print(f"[ytcms] Long media: piece {i + 1}/{len(starts)} done, {kept} segment(s), total {len(raw_segs)}")
+                seg_iter = None
+                release_memory()
+                print(f"[ytcms] Long media: piece {i + 1}/{len(starts)} done, {kept} segment(s), total {len(raw_segs)}; {mem_line()}")
                 if progress_cb:
                     _safe_progress(progress_cb, min(0.9, 0.05 + 0.85 * (end / total_dur)))
         finally:
@@ -892,6 +895,7 @@ class FasterWhisperProvider:
         def _run():
             if progress_cb:
                 _safe_progress(progress_cb, 0.05)
+            print(f"[ytcms] Memory at start: {mem_line()}")
             print(f"[ytcms] Transcribe start file={video_path} lang_req={lang} task={task} beam={settings.beam_size} vad={settings.vad_filter} cond_prev={settings.condition_on_previous_text}")
 
             if (lang or "").lower().strip() == "mixed":
