@@ -559,10 +559,11 @@ class JobQueue:
         prm = GlosParams(score_active=settings.glossary_score, score_other=settings.glossary_score_other,
                          llm_sure=settings.glossary_llm_sure, fix_case=settings.glossary_fix_case,
                          fix_spaces=settings.glossary_fix_spaces,
-                         fix_sentences=settings.glossary_fix_sentences, fix_ellipsis=settings.glossary_fix_ellipsis)
+                         fix_sentences=settings.glossary_fix_sentences, fix_ellipsis=settings.glossary_fix_ellipsis,
+                         topic_min_hits=settings.glossary_topic_min_hits, topic_rel=settings.glossary_topic_rel)
         new_text, rep = correct_vtt(vtt_text, g, opts.get("glossary_title") or "", prm, llm)
         logger.info(f"job_id={job_id}: glossary: {rep['changes_total']} replacements, {rep.get('case_fixes', 0)} letter case, "
-                    f"{rep.get('space_fixes', 0)} spaces, {rep.get('sentence_fixes', 0)} sentence starts, topics in use {rep['active_topics']}, "
+                    f"{rep.get('space_fixes', 0)} spaces, {rep.get('sentence_fixes', 0)} sentence starts, topics in use {rep['active_topics']} (hits {rep.get('topic_hits')}), "
                     f"rejected by the model {rep['rejected_by_model']}")
         return new_text, rep
 

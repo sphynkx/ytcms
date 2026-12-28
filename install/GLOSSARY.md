@@ -59,11 +59,15 @@ The service **never commits or pushes**: it reads the files and keeps them sorte
 
 ## 3. How it decides
 
-1. The terms of **all** files are looked for in the text of the captions *exactly* (by stems). A file whose terms are
-   met at least twice (two different terms) in the text, or once in the **title of the video**, is the topic of the video.
+1. The terms of **all** files are looked for in the text of the captions *exactly* (by stems). A file is the topic of
+   the video when at least `YTCMS_GLOSSARY_TOPIC_MIN_HITS` (3) different terms of it are met in the text AND not less than
+   `YTCMS_GLOSSARY_TOPIC_REL` (0.4) of the hits of the leading topic; or when one of its terms is in the **title of the video**.
+   So a few incidental hits ("Солнце", "Египет" in a physics video) do not turn a foreign topic on. The report shows the hits
+   of every topic: if a wrong topic is in use, look at them.
 2. A word (or two-three words in a row) that sounds like a term is replaced when the similarity ("by ear": voiced and
    unvoiced consonants, unstressed vowels, doubled letters are made equal) is at least `YTCMS_GLOSSARY_SCORE` (0.80) for
-   a term of a topic in use, `YTCMS_GLOSSARY_SCORE_OTHER` (0.90) for the other topics; short terms need 0.05 more.
+   a term of a topic in use, `YTCMS_GLOSSARY_SCORE_OTHER` (0.95, practically only an exact mishearing) for the other topics;
+   short terms need 0.05 more. A topic in use wins a tie. Set `YTCMS_GLOSSARY_SCORE_OTHER=0.99` to make the other topics silent.
 3. A word that is already right (any form of a term, a derivative like "вавилонский" for "Вавилон", another term) is not touched.
    A word split by the recognizer ("ашур бани пал") is joined; one letter words ("в", "и") are never joined.
 4. Tags (`<v ..>`, `<c.x>`), timing, cue ids are not touched; a term is looked for inside one line of a cue.

@@ -91,8 +91,8 @@ def test_topic_choice_by_hits_and_title(gdir):
     t = "кепелер смотрел на звёзды"
     plain, rep0 = G.correct_text_segments([(t, 0)], g)
     assert "archeo" not in rep0["active_topics"]
-    # the topic is in use when its terms are met in the text (two distinct) or in the title
-    t2 = "месопотамия и шумерский город, шумерский"
+    # the topic is in use when its terms are met in the text (three distinct) or in the title
+    t2 = "месопотамия и шумерский город, астролябия, шумерский"
     _o, rep2 = G.correct_text_segments([(t2, 0)], g)
     assert "archeo" in rep2["active_topics"]
     _o, rep3 = G.correct_text_segments([("что-то", 0)], g, title="Астролябия")
@@ -114,11 +114,11 @@ def test_model_check_veto_and_fallback(gdir):
         calls.append(term)
         return False
 
-    out, rep = G.correct_vtt(VTT, g, params=G.Params(llm_sure=1.01, fix_case=False), llm=no)      # every change is checked
+    out, rep = G.correct_vtt(VTT, g, params=G.Params(llm_sure=1.01, fix_case=False, topic_min_hits=2), llm=no)      # every change is checked
     assert calls and rep["rejected_by_model"] == len(calls) and rep["changes_total"] == 0
     assert out == VTT
 
-    out, rep = G.correct_vtt(VTT, g, params=G.Params(llm_sure=1.01), llm=lambda b, a, t: None)   # no answer: the score decides
+    out, rep = G.correct_vtt(VTT, g, params=G.Params(llm_sure=1.01, topic_min_hits=2), llm=lambda b, a, t: None)   # no answer: the score decides
     assert rep["changes_total"] >= 3
 
 
@@ -308,7 +308,7 @@ def test_autosort_and_phrases(tmp_path):
     ok = "Гибралтарском проливе и в Атлантическом океане, у Гибралтара, Атлантическое море."
     assert G.correct_text_segments([(ok, 0)], g2)[0] == [ok]
     bad = "Мы прошли гибралтарский пролиф и вышли в атлантический оксан, потом гибралтор."
-    out, rep = G.correct_text_segments([(bad, 0)], g2)
+    out, rep = G.correct_text_segments([(bad, 0)], g2, params=G.Params(topic_min_hits=2, score_other=0.90))
     assert "Гибралтарский пролив" in out[0] or "гибралтарский пролив" in out[0]
     assert "оксан" not in out[0] and "океан" in out[0] and "море" not in out[0]
 
@@ -398,3 +398,21 @@ def test_plural_forms_of_a_term(tmp_path):
     vtt = "WEBVTT\n\n00:00:01.000 --> 00:00:03.000\nПлатон писал о пеласгах и пеласги жили там, где пелазги.\n"
     out, _ = G.correct_vtt(vtt, g, title="Платон Пеласг")
     assert "о Пеласгах и Пеласги жили" in out and "где Пеласги." in out
+
+
+def test_foreign_topic_does_not_correct(tmp_path):
+    """A physics video: two incidental hits of another topic must not turn it on, near-words are left alone."""
+    d = tmp_path / "gl"
+    d.mkdir()
+    (d / "atlantis.txt").write_text("Атлантида\nПлатон\nСолнце\nЕгипет\nстадий\nмастаба\n", encoding="utf-8")
+    (d / "physics.txt").write_text("энтропия\nтермодинамика\nквантовый\nэлектрон\nнуклон\nфотон\n", encoding="utf-8")
+    g = G.load_glossary(str(d))
+    text = ("Энтропия и термодинамика, квантовый электрон, фотон и нуклон. Солнце и Египет упомянуты один раз. "
+            "В разных масштабах и стали видны стадии, масштаба явления.")
+    out, rep = G.correct_text_segments([(text, 0)], g)
+    assert rep["active_topics"] == ["physics"] and rep["topic_hits"]["atlantis"] == 2
+    assert out[0] == text
+    # the same words with the title of the topic in use are corrected
+    t2 = "Платон писал о мастабе и о стадий на Атлантида Египет Солнце. Мастаба рядом, масштаба нет."
+    out2, rep2 = G.correct_text_segments([(t2, 0)], g, title="Атлантида")
+    assert "atlantis" in rep2["active_topics"]

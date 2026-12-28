@@ -28,6 +28,7 @@ import difflib
 import json
 import logging
 import os
+import math
 import re
 import urllib.request
 from collections import Counter, defaultdict
@@ -369,9 +370,12 @@ def _rebuild(words: Sequence[str], term: Term) -> Optional[str]:
 
 
 class Params:
-    def __init__(self, score_active: float = 0.80, score_other: float = 0.90, llm_sure: float = 0.93,
+    def __init__(self, score_active: float = 0.80, score_other: float = 0.95, llm_sure: float = 0.93,
                  llm_max_calls: int = 300, max_report: int = 300, fix_case: bool = True, fix_spaces: bool = True,
-                 fix_sentences: bool = True, fix_ellipsis: bool = True):
+                 fix_sentences: bool = True, fix_ellipsis: bool = True,
+                 topic_min_hits: int = 3, topic_rel: float = 0.4):
+        self.topic_min_hits = topic_min_hits      # a topic is in use with at least so many distinct terms found in the text
+        self.topic_rel = topic_rel                # ... and not less than this share of the hits of the leading topic
         self.fix_sentences = fix_sentences        # a capital letter after . ! ? (and ...)
         self.fix_ellipsis = fix_ellipsis          # an ellipsis counts as the end of a sentence too
         self.fix_case = fix_case                  # a term written in lower case is capitalized as in the glossary
@@ -593,7 +597,10 @@ def correct_text_segments(segs: Sequence[Tuple[str, float]], g: Glossary, title:
     # which topics are in use: exact hits in the text and in the title
     hits = _topic_hits(g, "\n".join(texts))
     title_hits = _topic_hits(g, title) if title else Counter()
-    active = {t for t, c in hits.items() if c >= 2} | {t for t, c in title_hits.items() if c >= 1}
+    best = max(hits.values(), default=0)
+    need = max(p.topic_min_hits, int(math.ceil(p.topic_rel * best)))
+    active = {t for t, c in hits.items() if c >= need} | {t for t, c in title_hits.items() if c >= 1}
+    rep["topic_hits"] = {t: c for t, c in hits.most_common(12)}
     active |= {t for t in g.topics if t.startswith("_")}          # the inbox of the service: always in use
     rep["active_topics"] = sorted(active)
 
@@ -646,7 +653,7 @@ def correct_text_segments(segs: Sequence[Tuple[str, float]], g: Glossary, title:
                                for w, ts in zip(words, term.stems)) < 0.6:
                             continue
                     cands.append((sc, i, k, term))
-        cands.sort(key=lambda c: (-c[0], c[1]))
+        cands.sort(key=lambda c: (-(c[0] + (0.02 if c[3].topic in active else 0.0)), c[1]))   # a topic in use wins a tie
         taken = set()
         picks: List[Tuple[int, int, str, Term, float]] = []
         for sc, i, k, term in cands:

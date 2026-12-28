@@ -124,7 +124,7 @@ class Settings:
         # put the glossary files in order (sorted, no duplicates) when they change; a file edited a moment ago is skipped
         self.glossary_autosort = os.getenv("YTCMS_GLOSSARY_AUTOSORT", "true").strip().lower() in ("1", "true", "yes", "on")
         self.glossary_score = min(0.99, max(0.5, float(os.getenv("YTCMS_GLOSSARY_SCORE", "0.80"))))
-        self.glossary_score_other = min(0.99, max(0.5, float(os.getenv("YTCMS_GLOSSARY_SCORE_OTHER", "0.90"))))
+        self.glossary_score_other = min(0.99, max(0.5, float(os.getenv("YTCMS_GLOSSARY_SCORE_OTHER", "0.95"))))
         # optional check of the doubtful replacements by a local model (llama.cpp llama-server), empty = off
         self.glossary_llm_url = os.getenv("YTCMS_GLOSSARY_LLM_URL", "").strip()
         self.glossary_llm_model = os.getenv("YTCMS_GLOSSARY_LLM_MODEL", "").strip()
@@ -134,6 +134,8 @@ class Settings:
         self.glossary_fix_spaces = os.getenv("YTCMS_GLOSSARY_FIX_SPACES", "true").strip().lower() in ("1", "true", "yes", "on")
         self.glossary_fix_sentences = os.getenv("YTCMS_GLOSSARY_FIX_SENTENCES", "true").strip().lower() in ("1", "true", "yes", "on")
         self.glossary_fix_ellipsis = os.getenv("YTCMS_GLOSSARY_FIX_ELLIPSIS", "true").strip().lower() in ("1", "true", "yes", "on")
+        self.glossary_topic_min_hits = max(1, int(os.getenv("YTCMS_GLOSSARY_TOPIC_MIN_HITS", "3")))
+        self.glossary_topic_rel = min(1.0, max(0.0, float(os.getenv("YTCMS_GLOSSARY_TOPIC_REL", "0.4"))))
         self.glossary_llm_timeout = max(2.0, float(os.getenv("YTCMS_GLOSSARY_LLM_TIMEOUT", "20")))
 
         # Progress euristics when duration == 0
