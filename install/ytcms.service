@@ -15,10 +15,19 @@ WorkingDirectory=/opt/ytcms
 # Settings are read from /opt/ytcms/.env by the service itself (config/config.py).
 # run.sh is only for manual test runs; the unit starts the interpreter directly.
 Environment=PYTHONUNBUFFERED=1
+# glibc gives the memory of a multi-threaded process back worse with many arenas: fewer arenas = the process does not grow
+# from one piece of a long recording to another.
+Environment=MALLOC_ARENA_MAX=2
 ExecStart=/opt/ytcms/.venv/bin/python /opt/ytcms/run.py
 
 Restart=on-failure
-RestartSec=3
+RestartSec=30
+# Memory of the whole unit (Whisper large-v3 int8 takes about 3 GB, a piece of a long recording up to 2 GB more).
+# A cgroup limit kills only this unit; the global OOM killer of a crowded host takes the biggest process, usually this one.
+MemoryMax=8G
+# Make the kernel kill other services first when the whole host runs out of memory (-1000..1000, 0 = default).
+# Check what else runs on the host before: the victim will be the biggest of the others (llama-server, a database ...).
+#OOMScoreAdjust=-300
 TimeoutStopSec=30
 StandardOutput=journal
 StandardError=journal

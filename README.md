@@ -380,3 +380,11 @@ TLS gRPC proxy; ytcms itself stays on `127.0.0.1` and is not visible from the in
 
 ytcms downloads the video from the application's ytstorage and uploads the captions back by the storage address
 that comes with every job, so that storage must be reachable from the ytcms host (TLS + token + IP allow list).
+
+## Memory
+
+Whisper large-v3 (int8) holds about 3 GB, a piece of a long recording (`YTCMS_LONG_CHUNK_MIN`) up to 2 GB more; the log shows
+`rss=... machine: available=...` at the start and after every piece. When the host runs out of memory the kernel kills the biggest
+process, which is usually ytcms (`journalctl -k | grep -A45 "Out of memory"` tells who held the memory). What helps: other
+services of the host that are not used now stopped or put to sleep (`llama-server --sleep-idle-seconds`), a smaller piece
+(`YTCMS_LONG_CHUNK_MIN=10`), `MALLOC_ARENA_MAX=2` and `MemoryMax` in `install/ytcms.service`, zram / swap.
