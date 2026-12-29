@@ -416,3 +416,26 @@ def test_foreign_topic_does_not_correct(tmp_path):
     t2 = "Платон писал о мастабе и о стадий на Атлантида Египет Солнце. Мастаба рядом, масштаба нет."
     out2, rep2 = G.correct_text_segments([(t2, 0)], g, title="Атлантида")
     assert "atlantis" in rep2["active_topics"]
+
+
+def test_aliases_and_keep_words(tmp_path):
+    d = tmp_path / "gl"
+    d.mkdir()
+    (d / "geo.txt").write_text(
+        "Финслер  = Финцлер, финстр  # геометрия\nэлектродинамика\nгеометродинамика\nизотропный\n"
+        "подробнее ~\nнеэвклидова геометрия  = псевдоевклидова геометрия\n", encoding="utf-8")
+    g = G.load_glossary(str(d))
+    assert len(g.terms) == 6 and sum(t.keep for t in g.terms) == 1
+    text = ("Геометрия Финцлера и финстровая ... электродинамика и геометродинамика, изотропный и ещё раз, "
+            "псевдоевклидовая геометрия. Подробнее об этом, подробнее потом, изотропный.")
+    out, rep = G.correct_text_segments([(text, 0)], g, title="геометрия изотропный электродинамика")
+    assert "Финслера" in out[0] and "подробнее потом" in out[0] and "Подробнее об этом" in out[0]
+    assert "неэвклидова геометрия" in out[0].lower() and "псевдо" not in out[0].lower()
+    assert any(c["kind"] == "alias" for c in rep["changes"])
+    # a keep word is not put in place of a similar one
+    out2, _ = G.correct_text_segments([("Мы рассмотрим подробнее и подробно, но подробней нет.", 0)], g,
+                                      params=G.Params(topic_min_hits=1), title="изотропный")
+    assert "подробнее" in out2[0] and out2[0].count("подробнее") == 1
+    # autosort keeps the lines with = and ~
+    s, dups = G.tidy_text("б ~\nа = в, г\n")
+    assert s.splitlines() == ["а = в, г", "б ~"] and not dups

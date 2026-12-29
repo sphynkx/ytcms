@@ -102,12 +102,14 @@ def _grams(s: str) -> set:
 # glossary
 # ----------------------------------------------------------------------------------------------------------------------
 class Term:
-    __slots__ = ("text", "tokens", "seps", "stems", "key", "fixed", "topic", "n")
+    __slots__ = ("text", "tokens", "seps", "stems", "key", "fixed", "topic", "n", "keep", "aliases")
 
-    def __init__(self, text: str, topic: str, fixed: bool):
+    def __init__(self, text: str, topic: str, fixed: bool, keep: bool = False, aliases: Optional[List[str]] = None):
         self.text = text
         self.topic = topic
         self.fixed = fixed
+        self.keep = keep                          # "word ~": only protected (never put in place of another word)
+        self.aliases = [a for a in (aliases or []) if a]   # "Term = heard as, heard as": mishearings known for sure
         toks = list(_WORD.finditer(text))
         self.tokens = [m.group(0) for m in toks]
         self.seps = [text[toks[i].end():toks[i + 1].start()] for i in range(len(toks) - 1)]
@@ -122,8 +124,15 @@ class Glossary:
         self.topics = topics
         self.exact: Dict[Tuple[str, ...], List[Term]] = defaultdict(list)
         self.by_n: Dict[int, Dict[str, List[int]]] = defaultdict(lambda: defaultdict(list))
+        self.alias: Dict[Tuple[str, ...], List[Term]] = defaultdict(list)
         for i, t in enumerate(terms):
             self.exact[tuple(t.stems)].append(t)
+            for a in t.aliases:
+                st = tuple(stem_of(w) for w in _WORD.findall(a))
+                if st and len("".join(phon(x) for x in st)) >= 4:
+                    self.alias[st].append(t)
+            if t.keep:
+                continue                          # protected only: it does not attract other words
             for g in _grams(t.key):
                 self.by_n[t.n][g].append(i)
 
@@ -148,7 +157,8 @@ _CACHE: Dict[str, Tuple[Tuple, Glossary]] = {}
 
 
 def _term_key(line: str) -> str:
-    term = re.split(r"\s#", line.strip(), maxsplit=1)[0].rstrip("!").strip()
+    term = re.split(r"\s#", line.strip(), maxsplit=1)[0]
+    term = re.split(r"\s=\s*", term, maxsplit=1)[0].rstrip("!~ ").strip()
     return _norm(term)
 
 
@@ -242,10 +252,19 @@ def load_glossary(path: str, autosort: bool = False) -> Glossary:
             s = re.split(r"\s#", line.strip(), maxsplit=1)[0].strip()     # "Афина  # богиня": a note after " #"
             if not s or s.startswith("#"):
                 continue
-            fixed = s.endswith("!")
-            if fixed:
+            aliases: List[str] = []
+            m = re.match(r"^(.*?)\s=\s*(.*)$", s)
+            if m:                                   # "Финслер  = Финцлер, Финстер": mishearings of this term
+                s = m.group(1).strip()
+                aliases = [a.strip() for a in m.group(2).split(",")]
+            fixed = keep = False
+            while s and s[-1] in "!~":
+                fixed = fixed or s[-1] == "!"
+                keep = keep or s[-1] == "~"
                 s = s[:-1].rstrip()
-            t = Term(s, topic, fixed)
+            if not s:
+                continue
+            t = Term(s, topic, fixed, keep, aliases)
             if not t.tokens or len(t.key) < 4 or s.lower() in seen:
                 continue                      # too short to be told from ordinary words
             seen.add(s.lower())
@@ -455,7 +474,7 @@ def _topic_hits(g: Glossary, text: str) -> Counter:
             if i + n > len(toks):
                 break
             for t in g.exact.get(tuple(toks[i:i + n]), ()):
-                if len(t.key) >= 5:
+                if len(t.key) >= 5 and not t.keep:
                     found[t.topic].add(t.text.lower())
     return Counter({k: len(v) for k, v in found.items()})
 
@@ -492,6 +511,24 @@ def _exact_terms(g: "Glossary", words: Sequence[str]) -> List["Term"]:
         for v in _FLEET:
             found += [t for t in g.exact.get((st[:-1] + v + st[-1],), ()) if t.n == 1]
     return found
+
+
+def _alias_text(words: Sequence[str], term: "Term") -> Optional[str]:
+    """The term written for a mishearing that the glossary names: the heard ending is kept when the words match one to one."""
+    if term.fixed or len(words) != term.n:
+        new = term.text
+    else:
+        pieces = []
+        for h, t in zip(words, term.tokens):
+            _hs, he = split_ending(h)
+            pieces.append(split_ending(t)[0] + he if (he and ending_ok(t, he)) else t)   # no suitable ending: as written
+        new = pieces[0]
+        for sep, piece in zip(term.seps, pieces[1:]):
+            new += sep + piece
+    first = words[0]
+    if first[:1].isupper() and new[:1].islower():
+        new = new[:1].upper() + new[1:]
+    return new
 
 
 def _case_fix(words: Sequence[str], term: "Term") -> Optional[str]:
@@ -632,6 +669,22 @@ def correct_text_segments(segs: Sequence[Tuple[str, float]], g: Glossary, title:
                     case_picks.append((toks[i][0], toks[i + k - 1][1], new, terms[0], 2.0))
             for a, b, _n, _t, _s in case_picks:
                 exact_cover.update(j for j, tk in enumerate(toks) if tk[0] >= a and tk[1] <= b)
+        alias_picks: List[Tuple[int, int, str, Term, float]] = []
+        if g.alias:
+            used_a: set = set()
+            for i, k in sorted(wins, key=lambda w: -w[1]):
+                if any(j in used_a or j in exact_cover for j in range(i, i + k)):
+                    continue
+                words = [toks[j][2] for j in range(i, i + k)]
+                terms = [t for t in g.alias.get(tuple(stem_of(w) for w in words), ()) if t.topic in active]
+                if not terms:
+                    continue
+                new = _alias_text(words, terms[0])
+                used_a.update(range(i, i + k))
+                if new and new != text[toks[i][0]:toks[i + k - 1][1]]:
+                    alias_picks.append((toks[i][0], toks[i + k - 1][1], new, terms[0], 3.0))
+            for a, b, _n, _t, _s in alias_picks:
+                exact_cover.update(j for j, tk in enumerate(toks) if tk[0] >= a and tk[1] <= b)
         for i, k in _windows(text, toks):
             if any(j in exact_cover for j in range(i, i + k)):
                 continue
@@ -671,12 +724,19 @@ def correct_text_segments(segs: Sequence[Tuple[str, float]], g: Glossary, title:
             taken.update(range(i, i + k))
             picks.append((toks[i][0], toks[i + k - 1][1], new, term, sc))
 
-        picks += case_picks
+        picks += case_picks + alias_picks
         picks.sort(key=lambda x: x[0])
         res = text
         for a, b, new, term, sc in reversed(picks):
             old = text[a:b]
             verdict: Optional[bool] = None
+            if sc >= 3.0:                              # a mishearing named in the glossary: no score, no model
+                res = res[:a] + new + res[b:]
+                rep["changes_total"] += 1
+                if len(rep["changes"]) < p.max_report:
+                    rep["changes"].append({"t": round(float(t0), 2), "from": old, "to": new, "term": term.text,
+                                           "topic": term.topic, "score": 1.0, "kind": "alias", "model": None})
+                continue
             if sc >= 2.0:                              # only the letter case
                 res = res[:a] + new + res[b:]
                 rep["case_fixes"] += 1

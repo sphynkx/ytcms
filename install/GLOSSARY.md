@@ -132,6 +132,23 @@ If it rejects right replacements, lower `YTCMS_GLOSSARY_LLM_SURE` (fewer questio
 4. (optional) llama-server and `YTCMS_GLOSSARY_LLM_URL`.
 5. Check: in the editor press **Correct terms** on a text with a known mistake.
 
+## Known mishearings and protected words
+
+Two optional marks at the end of a line (the sorting keeps them):
+
+- **`Term = heard 1, heard 2`** - mishearings that you know for sure (they come back from video to video, from lecturer to lecturer):
+  `Финслер  = Финцлер, финстр`, `неэвклидова геометрия  = псевдоевклидова геометрия`. The heard form is replaced at once, without the
+  score and without the model, but only when the topic of the file is in use. Other forms of the word keep their ending when it suits the term.
+  Several heard words are allowed (two words for two words, or any number for the term).
+- **`word ~`** - a word that is protected and is never put in place of another one: the right ordinary word that the glossary must not
+  "correct" ("подробнее ~": then "подробнее" is left alone and nothing is replaced by it). It also does not count when the topic is chosen.
+
+An ambiguity "common word / special term" ("подробнее" - "изотропный") is handled in this order: (1) a word that is in the glossary
+in the right form is never touched, so a right term that sounds like a wrong one ("электродинамика" and "геометродинамика") is protected
+by simply writing both; (2) an ordinary word that collides with a term is written with `~`; (3) a mishearing that you know is written
+with `=`; (4) the rest is decided by the score and the model (the report lists what the model rejected - look there for the
+terms that are still missing).
+
 ## Letter case and spaces before a hyphen
 
 Besides the replacements the correction does two more safe things (both can be switched off in `.env`):
