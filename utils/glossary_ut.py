@@ -43,7 +43,7 @@ _TAG = re.compile(r"(<[^>]*>)")
 _TIMING = re.compile(r"(\d+:)?(\d+):(\d+)[.,](\d+)\s*-->")
 
 # endings of Russian nouns/adjectives, longest first
-_ENDINGS = sorted("""ами ями ого его ому ему ыми ими ах ях ов ев ей ом ем ою ею ам ям ую юю ая яя ое ее ые ие ий ый ой ых их ым им
+_ENDINGS = sorted("""ами ями ого его ому ему ыми ими ием иями иям иях ией ах ях ов ев ей ом ем ою ею ам ям ую юю ая яя ое ее ые ие ий ый ой ых их ым им ия ии ию
 у ю а я ы и е о ь й""".split(), key=len, reverse=True)
 
 _PHON = str.maketrans({
@@ -126,6 +126,7 @@ class Glossary:
         self.exact: Dict[Tuple[str, ...], List[Term]] = defaultdict(list)
         self.by_n: Dict[int, Dict[str, List[int]]] = defaultdict(lambda: defaultdict(list))
         self.alias: Dict[Tuple[str, ...], List[Term]] = defaultdict(list)
+        self.subst: List[Tuple[str, str]] = []            # "_replace.map": (part of a word, its replacement)
         for i, t in enumerate(terms):
             self.exact[tuple(t.stems)].append(t)
             for a in t.aliases:
@@ -159,7 +160,7 @@ _CACHE: Dict[str, Tuple[Tuple, Glossary]] = {}
 
 def _term_key(line: str) -> str:
     term = re.split(r"\s#", line.strip(), maxsplit=1)[0]
-    term = re.split(r"\s=\s*", term, maxsplit=1)[0].rstrip("!~ ").strip()
+    term = re.split(r"\s*=\s*", term, maxsplit=1)[0].rstrip("!~ ").strip()
     return _norm(term)
 
 
@@ -222,6 +223,50 @@ def tidy_dir(path: str, settle_sec: float = 10.0) -> List[str]:
     return done
 
 
+SUBST_FILE = "_replace.map"
+
+
+def load_subst(path: str) -> List[Tuple[str, str]]:
+    """Rules of "_replace.map": a line "евклид => эвклид" (a part of a word, in any letter case), "#" starts a comment."""
+    rules: List[Tuple[str, str]] = []
+    try:
+        with open(os.path.join(path, SUBST_FILE), "r", encoding="utf-8-sig", errors="replace") as f:
+            lines = f.read().splitlines()
+    except OSError:
+        return rules
+    for line in lines:
+        line = re.split(r"\s#", line.strip(), maxsplit=1)[0].strip()
+        if not line or line.startswith("#") or "=>" not in line:
+            continue
+        a, b = (x.strip() for x in line.split("=>", 1))
+        if len(a) >= 3 and a.lower() != b.lower() and _WORD.fullmatch(a.replace(" ", "")) and (not b or _WORD.fullmatch(b)):
+            rules.append((a.lower(), b.lower()))
+    return rules
+
+
+def apply_subst(text: str, rules: Sequence[Tuple[str, str]]) -> Tuple[str, List[Tuple[str, str]]]:
+    """The parts of words replaced by the rules, the letter case of the word is kept ("Евклида" -> "Эвклида")."""
+    if not rules:
+        return text, []
+    done: List[Tuple[str, str]] = []
+
+    def one(m):
+        w = m.group(0)
+        new = w
+        for a, b in rules:
+            def rep(mm, b=b):
+                x = mm.group(0)
+                if len(x) > 1 and x.isupper():
+                    return b.upper()
+                return b[:1].upper() + b[1:] if x[:1].isupper() else b
+            new = re.sub(re.escape(a), rep, new, flags=re.IGNORECASE)
+        if new != w:
+            done.append((w, new))
+        return new
+
+    return _WORD.sub(one, text), done
+
+
 def load_glossary(path: str, autosort: bool = False) -> Glossary:
     """
     All `*.txt` files of the directory (hidden files are skipped). Cached until a file changes.
@@ -232,12 +277,19 @@ def load_glossary(path: str, autosort: bool = False) -> Glossary:
         names = sorted(n for n in os.listdir(path) if n.lower().endswith(".txt") and not n.startswith("."))
     except OSError:
         return Glossary([], [])
-    sig = tuple((n, os.path.getmtime(os.path.join(path, n)), os.path.getsize(os.path.join(path, n))) for n in names)
+    def _sig():
+        sg = [(n, os.path.getmtime(os.path.join(path, n)), os.path.getsize(os.path.join(path, n))) for n in names]
+        try:
+            sg.append((SUBST_FILE, os.path.getmtime(os.path.join(path, SUBST_FILE)), os.path.getsize(os.path.join(path, SUBST_FILE))))
+        except OSError:
+            pass
+        return tuple(sg)
+    sig = _sig()
     hit = _CACHE.get(path)
     if hit and hit[0] == sig:
         return hit[1]
     if autosort and tidy_dir(path):
-        sig = tuple((n, os.path.getmtime(os.path.join(path, n)), os.path.getsize(os.path.join(path, n))) for n in names)
+        sig = _sig()
     terms: List[Term] = []
     topics: List[str] = []
     for n in names:
@@ -254,7 +306,7 @@ def load_glossary(path: str, autosort: bool = False) -> Glossary:
             if not s or s.startswith("#"):
                 continue
             aliases: List[str] = []
-            m = re.match(r"^(.*?)\s=\s*(.*)$", s)
+            m = re.match(r"^(.*?)\s*=\s*(.*)$", s)
             if m:                                   # "Финслер  = Финцлер, Финстер": mishearings of this term
                 s = m.group(1).strip()
                 aliases = [a.strip() for a in m.group(2).split(",")]
@@ -271,6 +323,7 @@ def load_glossary(path: str, autosort: bool = False) -> Glossary:
             seen.add(s.lower())
             terms.append(t)
     g = Glossary(terms, topics)
+    g.subst = load_subst(path)
     _CACHE[path] = (sig, g)
     return g
 
@@ -328,20 +381,30 @@ _NOUN_A = {"", "ы", "и", "е", "у", "ой", "ою", "ам", "ами", "ах"}
 _NOUN_YA = {"", "и", "е", "ю", "ей", "ёй", "ям", "ями", "ях", "я"}
 _NOUN_SOFT = {"", "и", "ью", "ей", "ям", "ями", "ях", "я", "ю", "е", "ем", "ём", "ев"}
 _NOUN_Y = {"", "я", "ю", "ем", "и", "е", "ев", "ям", "ями", "ях", "ей", "й"}
-_ADJ = {"ий", "ый", "ой", "ого", "его", "ому", "ему", "им", "ым", "ом", "ем", "ая", "яя", "ой", "ей", "ую", "юю",
+_POSSESSIVE = {"ов", "ев", "ова", "ева", "ово", "ево", "ову", "еву", "овой", "евой", "овом", "евом",
+               "овы", "евы", "овых", "евых", "овым", "евым", "овыми", "евыми"}
+_NOUN_IE = {"ие", "ия", "ию", "ии", "ием", "иям", "иями", "иях", "ий", "ией"}
+_NOUN_YA = _NOUN_YA | {"ия", "ии", "ию", "ием", "ией", "иям", "иями", "иях"}
+# adjectives: a hard stem ("-ый", "-ой") takes only hard endings, "-ий" any
+_ADJ_HARD = {"ый", "ой", "ого", "ому", "ым", "ом", "ая", "ую", "ою", "ое", "ые", "ых", "ыми"}
+_ADJ = {"ий", "ый", "ой", "ого", "его", "ому", "ему", "им", "ым", "ом", "ем", "ая", "яя", "ей", "ую", "юю",
         "ое", "ее", "ие", "ые", "их", "ых", "ими", "ыми"}
 
 
 def ending_ok(base: str, heard_ending: str) -> bool:
-    """May the heard ending stand after the stem of this term word? ("Платон" + "и" is not a Russian word.)
-    Unknown kinds of words (Latin, indeclinable-looking) are not restricted."""
+    """May the heard ending stand after the stem of this term word? ("Платон" + "и" is not a Russian word,
+    "вырожденный" + "ие" neither.) Unknown kinds of words (Latin, indeclinable-looking) are not restricted."""
     b = _norm(base)
     e = _norm(heard_ending)
     if not re.search(r"[а-я]", b):
         return True
-    if b.endswith(("ий", "ый", "ой")):
+    if b.endswith(("ый", "ой")):
+        return e in _ADJ_HARD
+    if b.endswith("ий"):
         return e in _ADJ or e in _NOUN_Y
-    if b.endswith(("ая", "яя", "ое", "ее", "ие", "ые")):
+    if b.endswith("ие"):
+        return e in _ADJ or e in _NOUN_IE or e == ""
+    if b.endswith(("ая", "яя", "ое", "ее", "ые")):
         return e in _ADJ or e == ""
     if b.endswith("а"):
         return e in _NOUN_A
@@ -395,7 +458,9 @@ class Params:
                  fix_sentences: bool = True, fix_ellipsis: bool = True,
                  topic_min_hits: int = 3, topic_rel: float = 0.4, punct_llm: Optional[Callable[[str], Optional[str]]] = None,
                  punct_min_chars: int = 150, punct_chunk_words: int = 60, punct_max_calls: int = 400,
-                 punct_max_sentence: int = 350, use_dict: bool = False, dict_score: float = 0.84):
+                 punct_max_sentence: int = 350, use_dict: bool = False, dict_score: float = 0.84,
+                 real_score: float = 0.95):
+        self.real_score = real_score              # a heard word that is a real Russian word: replaced only above this score and with the model
         self.punct_max_sentence = punct_max_sentence
         self.use_dict = use_dict                  # a heard word that is no Russian word is replaced without the model
         self.dict_score = dict_score
@@ -644,6 +709,18 @@ def correct_text_segments(segs: Sequence[Tuple[str, float]], g: Glossary, title:
     rep: Dict[str, Any] = {"terms": len(g.terms), "topics": list(g.topics), "active_topics": [],
                            "changes_total": 0, "rejected_by_model": 0, "model_used": bool(llm), "changes": [], "rejected": [],
                            "case_fixes": 0, "space_fixes": 0, "sentence_fixes": 0}
+    rep["subst_fixes"] = 0
+    if getattr(g, "subst", None):                      # "_replace.map": parts of words replaced everywhere, first
+        segs2 = []
+        for s_, t_ in segs:
+            ns, done = apply_subst(s_, g.subst)
+            for o_, n_ in done:
+                rep["subst_fixes"] += 1
+                if len(rep["changes"]) < p.max_report:
+                    rep["changes"].append({"t": round(float(t_), 2), "from": o_, "to": n_, "term": "_replace.map",
+                                           "topic": "_replace", "score": 1.0, "kind": "subst", "model": None})
+            segs2.append((ns, t_))
+        segs = segs2
     texts = [s for s, _t in segs]
     if not g.terms:
         return _finish(list(texts), segs, rep, p), rep
@@ -686,6 +763,11 @@ def correct_text_segments(segs: Sequence[Tuple[str, float]], g: Glossary, title:
                 if not terms:
                     continue
                 used.update(range(i, i + k))
+                if any(t.text == text[toks[i][0]:toks[i + k - 1][1]] for t in terms):
+                    continue                          # the glossary itself has the word written exactly so
+                if k == 1 and split_ending(words[0])[1].lower() in _POSSESSIVE \
+                        and split_ending(words[0])[1].lower() != split_ending(terms[0].tokens[0])[1].lower():
+                    continue                          # "эвклидов" (an adjective) is not the name "Эвклид"
                 new = _case_fix(words, terms[0])
                 if new and new != text[toks[i][0]:toks[i + k - 1][1]]:
                     case_picks.append((toks[i][0], toks[i + k - 1][1], new, terms[0], 2.0))
@@ -769,7 +851,12 @@ def correct_text_segments(segs: Sequence[Tuple[str, float]], g: Glossary, title:
                     rep["changes"].append({"t": round(float(t0), 2), "from": old, "to": new, "term": term.text,
                                            "topic": term.topic, "score": 1.0, "kind": "case", "model": None})
                 continue
-            if llm and sc < p.llm_sure and llm_calls < p.llm_max_calls and (a, b) not in unknown:
+            # a heard word that IS a Russian word ("стоят") is replaced only when the model agrees: the sound alone
+            # is no proof. (Only with the dictionary; without the package nothing changes.)
+            real = p.use_dict and (a, b) not in unknown and all(is_known(w) is True for w in _WORD.findall(old))
+            if real and (sc < p.real_score or not llm or llm_calls >= p.llm_max_calls):
+                continue
+            if llm and (sc < p.llm_sure or real) and llm_calls < p.llm_max_calls and (a, b) not in unknown:
                 llm_calls += 1
                 after = text[:a] + new + text[b:]
                 verdict = llm(text, after, term.text)

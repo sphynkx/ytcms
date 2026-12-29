@@ -208,3 +208,27 @@ score is high: it shows up in the report, add the term to the glossary. `YTCMS_G
 
 A mishearing named with `=` also works when the heard form is a form of a term of ANOTHER topic (the word "стаде" is a form of "стадий"
 of the topic about Atlantis; `статье = стаде` in the topic in use still replaces it).
+
+A heard word that IS a Russian word ("стоят", "выражение") is, with the dictionary, replaced only when the score is at least
+`YTCMS_GLOSSARY_REAL_SCORE` (0.95) AND the model agrees (earlier a score above 0.90 was enough without the model). With no model such a word
+stays as it is. A mishearing that is a real word is better named with `=`.
+
+## Spelling variants everywhere: `_replace.map`
+
+A file `_replace.map` in the glossary directory (not `.txt`, so it is not a topic and is never sorted) holds rules for a part of a word:
+
+    # a part of a word => its replacement; any letter case, anywhere in a word
+    евклид => эвклид
+
+`Евклида` -> `Эвклида`, `неевклидова` -> `неэвклидова`, `ЕВКЛИД` -> `ЭВКЛИД`. The rules are applied to the whole text first, before the terms,
+so the terms of the glossary are written in the one right spelling only and need no `= Евклид...` lines. The report counts them
+(`N by the substitution rules`). A rule needs at least 3 letters. The file is read again when it changes.
+
+A mishearing named after `=` must be written the way the text looks AFTER the rules (`не эвклидова`, not `не Евклидова`).
+
+## Several things to keep in mind when writing the glossary
+
+- One word, one form: `статья ~ = стадя` covers all forms (the heard `стаде`, `стади`, `стадях` have the same stem; the heard ending is kept).
+  Do not write `статье`, `статьи`, `статья` as three terms: every term attracts words that sound like it.
+- `=` may stand without a space before it, but write it with spaces.
+- A term must not be a replacement for a word that you want to keep: `~` makes it protected only (`хронотоп ~`).

@@ -519,3 +519,50 @@ def test_unknown_heard_word_skips_the_model(tmp_path):
     assert "евклидово" in out[0] and any(c.get("dict") for c in rep["changes"])
     out2, _ = G.correct_text_segments([(text, 0)], g, params=G.Params(llm_sure=1.01, use_dict=False), llm=no)
     assert "ивклидово" in out2[0]                       # the model refused it before
+
+
+# ---- endings of adjectives, real words, the substitution file ----------------------------------------------------
+def _gl(tmp_path, text, subst=None):
+    (tmp_path / "physics.txt").write_text(text, encoding="utf-8")
+    if subst is not None:
+        (tmp_path / "_replace.map").write_text(subst, encoding="utf-8")
+    return G.load_glossary(str(tmp_path))
+
+
+def test_hard_adjective_takes_no_soft_ending():
+    assert not G.ending_ok("вырожденный", "ие")
+    assert not G.ending_ok("дифференциальный", "я")
+    assert G.ending_ok("вырожденный", "ые")
+    assert G.ending_ok("дифференцирование", "ия")
+
+
+def test_noun_in_ie_is_exact_in_all_forms(tmp_path):
+    g = _gl(tmp_path, "дифференцирование\nдифференциальный\nметрика\nвращение\nпространство-время\n")
+    segs = [("метрика вращение метрика вращение пространство-время", 0.0), ("формула дифференцирования функции", 1.0)]
+    out, _rep = G.correct_text_segments(segs, g, "", G.Params())
+    assert out[1] == "формула дифференцирования функции"
+
+
+def test_substitution_file_keeps_case_and_is_global(tmp_path):
+    g = _gl(tmp_path, "Эвклид\n", "# comment\nевклид => эвклид\n")
+    segs = [("Геометрия Евклида и неевклидова, евклидов подход, ЕВКЛИД", 0.0)]
+    out, rep = G.correct_text_segments(segs, g, "", G.Params())
+    assert out[0] == "Геометрия Эвклида и неэвклидова, эвклидов подход, ЭВКЛИД"
+    assert rep["subst_fixes"] == 4
+    
+
+
+def test_loose_equals_sign_is_an_alias_line(tmp_path):
+    g = _gl(tmp_path, "эвклидовом= Евклидовом\nЭвклид\n")
+    assert [t.text for t in g.terms if t.topic == "physics"][0] == "эвклидовом"
+
+
+def test_real_word_needs_the_model(tmp_path):
+    pytest.importorskip("pymorphy3")
+    g = _gl(tmp_path, "статья ~ = стадя\nметрика\nвращение\nпространство-время\nвырожденный\n")
+    segs = [("метрика вращение метрика вращение пространство-время", 0.0), ("точки стоят далеко, статья стадя", 1.0)]
+    out, _ = G.correct_text_segments(segs, g, "", G.Params(use_dict=True), None)
+    assert "стоят" in out[1]                           # no model: a real word stays
+    out, _ = G.correct_text_segments(segs, g, "", G.Params(use_dict=True), lambda b, a, t: False)
+    assert "стоят" in out[1]
+    assert "статья статья" in out[1]                    # the alias works at once
