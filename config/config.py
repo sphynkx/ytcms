@@ -142,6 +142,10 @@ class Settings:
         self.punct_chunk_words = max(20, int(os.getenv("YTCMS_PUNCT_CHUNK_WORDS", "60")))
         self.punct_max_calls = max(0, int(os.getenv("YTCMS_PUNCT_MAX_CALLS", "400")))
         self.punct_timeout = max(10.0, float(os.getenv("YTCMS_PUNCT_TIMEOUT", "90")))
+        self.punct_max_sentence = max(100, int(os.getenv("YTCMS_PUNCT_MAX_SENTENCE", "350")))
+        # a heard word that is no Russian word is replaced without the model (needs pymorphy3, see utils/dict_ut.py)
+        self.glossary_dict = _parse_bool(os.getenv("YTCMS_GLOSSARY_DICT", "true"), True)
+        self.glossary_dict_score = min(0.99, max(0.6, float(os.getenv("YTCMS_GLOSSARY_DICT_SCORE", "0.84"))))
         self.glossary_llm_timeout = max(2.0, float(os.getenv("YTCMS_GLOSSARY_LLM_TIMEOUT", "20")))
 
         # Progress euristics when duration == 0

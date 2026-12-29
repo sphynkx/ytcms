@@ -475,3 +475,47 @@ def test_lost_punctuation_is_put_without_changing_words(tmp_path):
     G.correct_vtt("WEBVTT\n\n00:00:01.000 --> 00:00:02.000\nУже, есть. Знаки тут и там, и ещё слова чтобы было длинно много много слов.\n",
                   g, params=G.Params(punct_llm=lambda t: calls.append(t), punct_min_chars=40))
     assert not calls
+
+
+def test_alias_wins_over_a_term_of_a_foreign_topic(tmp_path):
+    d = tmp_path / "gl"
+    d.mkdir()
+    (d / "atlantis.txt").write_text("Атлантида\nПлатон\nстадий\n", encoding="utf-8")        # "стаде" is a form of "стадий"
+    (d / "physics.txt").write_text("энтропия\nтермодинамика\nквантовый\nфотон\nнуклон\nстатье = стаде\nстатья = стадя\nстатьи = стади\n",
+                                   encoding="utf-8")
+    g = G.load_glossary(str(d))
+    text = "Энтропия, термодинамика, квантовый фотон и нуклон. Об этом в стаде написано, это стадя, а это стади."
+    out, rep = G.correct_text_segments([(text, 0)], g)
+    assert "в статье написано" in out[0] and "это статья" in out[0] and "а это статьи" in out[0]
+    assert rep["active_topics"] == ["physics"]
+
+
+def test_punct_runs_dry_and_long_sentences():
+    from utils.punct_ut import find_runs
+    dry = ["слово " * 10] * 4
+    assert find_runs(dry, 150, 350) == [(0, 4)]
+    # commas are there, but no end of a sentence for a long time
+    commas = ["слова, слова, слова " * 4] * 6
+    assert find_runs(commas, 150, 350) == [(0, 6)]
+    assert find_runs(["Всё. Хорошо, да."] * 10, 150, 350) == []
+
+
+def test_unknown_heard_word_skips_the_model(tmp_path):
+    from utils import dict_ut
+    if not dict_ut.available():
+        pytest.skip("pymorphy3 is not installed")
+    d = tmp_path / "gl"
+    d.mkdir()
+    (d / "geo.txt").write_text("евклидово\nанизотропный\nэнтропия\nтермодинамика\nквантовый\nфотон\nнуклон\n", encoding="utf-8")
+    g = G.load_glossary(str(d))
+    asked = []
+
+    def no(before, after, term):
+        asked.append(term)
+        return False
+
+    text = "Энтропия, термодинамика, квантовый фотон и нуклон. Это ивклидово и азотропном, и ещё анизотропнее."
+    out, rep = G.correct_text_segments([(text, 0)], g, params=G.Params(llm_sure=1.01, use_dict=True), llm=no)
+    assert "евклидово" in out[0] and any(c.get("dict") for c in rep["changes"])
+    out2, _ = G.correct_text_segments([(text, 0)], g, params=G.Params(llm_sure=1.01, use_dict=False), llm=no)
+    assert "ивклидово" in out2[0]                       # the model refused it before

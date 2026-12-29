@@ -14,3 +14,6 @@ nvidia-cudnn-cu12==9.1.0.70
 nvidia-cublas-cu12==12.1.3.1
 # Optional: speaker diarization (colouring of captions by speaker), CPU only. See README.
 sherpa-onnx
+# Optional: a heard word that is no Russian word is replaced by a glossary term without the model check (install/GLOSSARY.md).
+pymorphy3
+pymorphy3-dicts-ru

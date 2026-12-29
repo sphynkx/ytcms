@@ -85,36 +85,51 @@ def _marks_after_words(original: Sequence[str], answer: str) -> Optional[List[st
     return marks
 
 
-def find_runs(texts: Sequence[str], min_chars: int) -> List[Tuple[int, int]]:
-    """[(first, last+1)] of cue-line runs without any punctuation mark, with at least `min_chars` characters."""
-    runs: List[Tuple[int, int]] = []
+_END = re.compile(r"[.!?…]")
+
+
+def _dry(texts: Sequence[str], pattern, min_chars: int) -> List[Tuple[int, int]]:
+    out: List[Tuple[int, int]] = []
     i = 0
     n = len(texts)
     while i < n:
-        if _MARKS.search(texts[i]) or not _WORD.search(texts[i]):
+        if pattern.search(texts[i]) or not _WORD.search(texts[i]):
             i += 1
             continue
         j = i
         chars = 0
-        while j < n and not _MARKS.search(texts[j]):
+        while j < n and not pattern.search(texts[j]):
             chars += len(texts[j])
             j += 1
         if chars >= min_chars:
-            runs.append((i, j))
+            out.append((i, j))
         i = max(j, i + 1)
-    return runs
+    return out
+
+
+def find_runs(texts: Sequence[str], min_chars: int, max_sentence: int = 350) -> List[Tuple[int, int]]:
+    """[(first, last+1)] of cue-line runs that look like a lost punctuation: no mark at all in `min_chars` characters,
+    or no end of a sentence (. ! ? …) in `max_sentence` characters (commas may be there)."""
+    spans = sorted(_dry(texts, _MARKS, min_chars) + _dry(texts, _END, max_sentence))
+    merged: List[Tuple[int, int]] = []
+    for a, b in spans:
+        if merged and a <= merged[-1][1]:
+            merged[-1] = (merged[-1][0], max(merged[-1][1], b))
+        else:
+            merged.append((a, b))
+    return merged
 
 
 def punct_fix(texts: List[str], times: Sequence[float], llm: Callable[[str], Optional[str]],
               min_chars: int = 150, chunk_words: int = 60, max_calls: int = 400,
-              rep: Optional[Dict[str, Any]] = None) -> List[str]:
+              rep: Optional[Dict[str, Any]] = None, max_sentence: int = 350) -> List[str]:
     """Puts the marks into the runs found by `find_runs`. Returns the new texts."""
     info = {"runs": 0, "chunks": 0, "rejected": 0, "marks": 0, "skipped_limit": 0}
     if rep is not None:
         rep["punct"] = info
     res = list(texts)
     calls = 0
-    for a, b in find_runs(texts, min_chars):
+    for a, b in find_runs(texts, min_chars, max_sentence):
         info["runs"] += 1
         words: List[Tuple[int, int, int, int, str]] = []        # (line, start, end, next start or -1, word)
         for li in range(a, b):

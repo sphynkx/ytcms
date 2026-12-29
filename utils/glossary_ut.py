@@ -32,6 +32,7 @@ import math
 import re
 import urllib.request
 from collections import Counter, defaultdict
+from utils.dict_ut import is_known
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 logger = logging.getLogger("ytcms.glossary")
@@ -393,7 +394,11 @@ class Params:
                  llm_max_calls: int = 300, max_report: int = 300, fix_case: bool = True, fix_spaces: bool = True,
                  fix_sentences: bool = True, fix_ellipsis: bool = True,
                  topic_min_hits: int = 3, topic_rel: float = 0.4, punct_llm: Optional[Callable[[str], Optional[str]]] = None,
-                 punct_min_chars: int = 150, punct_chunk_words: int = 60, punct_max_calls: int = 400):
+                 punct_min_chars: int = 150, punct_chunk_words: int = 60, punct_max_calls: int = 400,
+                 punct_max_sentence: int = 350, use_dict: bool = False, dict_score: float = 0.84):
+        self.punct_max_sentence = punct_max_sentence
+        self.use_dict = use_dict                  # a heard word that is no Russian word is replaced without the model
+        self.dict_score = dict_score
         self.punct_llm = punct_llm                # puts the lost punctuation (utils/punct_ut.py), None = off
         self.punct_min_chars = punct_min_chars
         self.punct_chunk_words = punct_chunk_words
@@ -608,7 +613,7 @@ def _finish(texts: List[str], segs: Sequence[Tuple[str, float]], rep: Dict[str, 
         try:
             from utils.punct_ut import punct_fix
             texts = punct_fix(list(texts), [t for _s, t in segs], p.punct_llm, p.punct_min_chars, p.punct_chunk_words,
-                              p.punct_max_calls, rep)
+                              p.punct_max_calls, rep, p.punct_max_sentence)
         except Exception as e:                    # the punctuation must never cost the correction
             logger.warning(f"glossary: punctuation repair failed: {e}")
     res = []
@@ -665,6 +670,11 @@ def correct_text_segments(segs: Sequence[Tuple[str, float]], g: Glossary, title:
             words = [toks[j][2] for j in range(i, i + k)]
             if g.exact.get(tuple(stem_of(w) for w in words)):
                 exact_cover.update(range(i, i + k))        # a correct term (or another term): leave it
+        cover_active = set()                                # covered by the terms of the topics in use only
+        for i, k in wins:
+            words = [toks[j][2] for j in range(i, i + k)]
+            if any(t.topic in active for t in g.exact.get(tuple(stem_of(w) for w in words), ())):
+                cover_active.update(range(i, i + k))
         case_picks: List[Tuple[int, int, str, Term, float]] = []
         if p.fix_case:
             used: set = set()
@@ -685,7 +695,7 @@ def correct_text_segments(segs: Sequence[Tuple[str, float]], g: Glossary, title:
         if g.alias:
             used_a: set = set()
             for i, k in sorted(wins, key=lambda w: -w[1]):
-                if any(j in used_a or j in exact_cover for j in range(i, i + k)):
+                if any(j in used_a or j in cover_active for j in range(i, i + k)):
                     continue
                 words = [toks[j][2] for j in range(i, i + k)]
                 terms = [t for t in g.alias.get(tuple(stem_of(w) for w in words), ()) if t.topic in active]
@@ -720,6 +730,7 @@ def correct_text_segments(segs: Sequence[Tuple[str, float]], g: Glossary, title:
                     cands.append((sc, i, k, term))
         cands.sort(key=lambda c: (-(c[0] + (0.02 if c[3].topic in active else 0.0)), c[1]))   # a topic in use wins a tie
         taken = set()
+        unknown: set = set()
         picks: List[Tuple[int, int, str, Term, float]] = []
         for sc, i, k, term in cands:
             thr = p.score_active if term.topic in active else p.score_other
@@ -733,6 +744,8 @@ def correct_text_segments(segs: Sequence[Tuple[str, float]], g: Glossary, title:
                 continue
             if new == text[toks[i][0]:toks[i + k - 1][1]]:
                 continue
+            if p.use_dict and sc >= p.dict_score and all(is_known(w) is False for w in words):
+                unknown.add((toks[i][0], toks[i + k - 1][1]))     # the heard words are no words: nothing right is lost
             taken.update(range(i, i + k))
             picks.append((toks[i][0], toks[i + k - 1][1], new, term, sc))
 
@@ -756,7 +769,7 @@ def correct_text_segments(segs: Sequence[Tuple[str, float]], g: Glossary, title:
                     rep["changes"].append({"t": round(float(t0), 2), "from": old, "to": new, "term": term.text,
                                            "topic": term.topic, "score": 1.0, "kind": "case", "model": None})
                 continue
-            if llm and sc < p.llm_sure and llm_calls < p.llm_max_calls:
+            if llm and sc < p.llm_sure and llm_calls < p.llm_max_calls and (a, b) not in unknown:
                 llm_calls += 1
                 after = text[:a] + new + text[b:]
                 verdict = llm(text, after, term.text)
@@ -770,7 +783,7 @@ def correct_text_segments(segs: Sequence[Tuple[str, float]], g: Glossary, title:
             rep["changes_total"] += 1
             if len(rep["changes"]) < p.max_report:
                 rep["changes"].append({"t": round(float(t0), 2), "from": old, "to": new, "term": term.text,
-                                       "topic": term.topic, "score": round(sc, 2), "kind": "term",
+                                       "topic": term.topic, "score": round(sc, 2), "kind": "term", "dict": (a, b) in unknown,
                                        "model": None if verdict is None else bool(verdict)})
         out.append(res)
     out = _finish(out, segs, rep, p)

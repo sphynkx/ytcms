@@ -190,4 +190,21 @@ timing, the cue structure and the words are never touched, the capitals after th
 Cost: a piece takes the model about as long as it takes to write it (a 3B model on a CPU: some seconds to a quarter of a minute); the stretches
 are few, so a lecture needs minutes, not hours. At most `YTCMS_PUNCT_MAX_CALLS` (400) pieces per job; the Stop button works between the
 pieces. `YTCMS_GLOSSARY_FIX_PUNCT=false` switches it off; with no model (`YTCMS_GLOSSARY_LLM_URL` empty or the server is down) it does nothing.
+A stretch is also a long run of lines with commas but no end of a sentence (`YTCMS_PUNCT_MAX_SENTENCE`, 350 characters). The report always
+shows the line `Punctuation: N stretch(es) found, M marks put` - with 0 stretches the text had nothing to repair by this rule.
 A 3B model puts points and question marks well, the commas of complex sentences worse: read the result of the first stretches.
+
+## A heard word that is no word (optional dictionary)
+
+A misheard term is usually not a Russian word at all ("ивклидово", "азотропном", "пунктары"), while a right word that only sounds like a
+term is one ("стоит", "кстати", "подробнее"). With the dictionary of `pymorphy3` (pure Python, ~15 MB, no torch):
+
+    pip install pymorphy3 pymorphy3-dicts-ru
+
+a replacement of words that are NOT in the dictionary is made without asking the model when its score is at least `YTCMS_GLOSSARY_DICT_SCORE`
+(0.84); replacements of real words and weaker ones are decided as before (score + model). The report marks such rows `[not a word]`. Without the
+package nothing changes. A rare right term that is in neither the glossary nor the dictionary ("хронотоп") can be replaced this way when the
+score is high: it shows up in the report, add the term to the glossary. `YTCMS_GLOSSARY_DICT=false` switches it off.
+
+A mishearing named with `=` also works when the heard form is a form of a term of ANOTHER topic (the word "стаде" is a form of "стадий"
+of the topic about Atlantis; `статье = стаде` in the topic in use still replaces it).

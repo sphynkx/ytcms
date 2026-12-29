@@ -19,3 +19,6 @@ requests
 sherpa-onnx
 # Not here: fasttext (optional language check, no wheel for 3.14: without it the check is disabled) and
 # nvidia-* (GPU only). To try fasttext:  pip install fasttext-numpy2-wheel   (builds from source, needs gcc-c++)
+# Optional: a heard word that is no Russian word is replaced by a glossary term without the model check (install/GLOSSARY.md).
+pymorphy3
+pymorphy3-dicts-ru
