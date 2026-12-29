@@ -136,6 +136,12 @@ class Settings:
         self.glossary_fix_ellipsis = os.getenv("YTCMS_GLOSSARY_FIX_ELLIPSIS", "true").strip().lower() in ("1", "true", "yes", "on")
         self.glossary_topic_min_hits = max(1, int(os.getenv("YTCMS_GLOSSARY_TOPIC_MIN_HITS", "3")))
         self.glossary_topic_rel = min(1.0, max(0.0, float(os.getenv("YTCMS_GLOSSARY_TOPIC_REL", "0.4"))))
+        # Lost punctuation is put by the model of YTCMS_GLOSSARY_LLM_URL (utils/punct_ut.py); the words never change.
+        self.glossary_fix_punct = _parse_bool(os.getenv("YTCMS_GLOSSARY_FIX_PUNCT", "true"), True)
+        self.punct_min_chars = max(40, int(os.getenv("YTCMS_PUNCT_MIN_CHARS", "150")))
+        self.punct_chunk_words = max(20, int(os.getenv("YTCMS_PUNCT_CHUNK_WORDS", "60")))
+        self.punct_max_calls = max(0, int(os.getenv("YTCMS_PUNCT_MAX_CALLS", "400")))
+        self.punct_timeout = max(10.0, float(os.getenv("YTCMS_PUNCT_TIMEOUT", "90")))
         self.glossary_llm_timeout = max(2.0, float(os.getenv("YTCMS_GLOSSARY_LLM_TIMEOUT", "20")))
 
         # Progress euristics when duration == 0

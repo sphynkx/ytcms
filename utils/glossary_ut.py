@@ -392,7 +392,12 @@ class Params:
     def __init__(self, score_active: float = 0.80, score_other: float = 0.95, llm_sure: float = 0.93,
                  llm_max_calls: int = 300, max_report: int = 300, fix_case: bool = True, fix_spaces: bool = True,
                  fix_sentences: bool = True, fix_ellipsis: bool = True,
-                 topic_min_hits: int = 3, topic_rel: float = 0.4):
+                 topic_min_hits: int = 3, topic_rel: float = 0.4, punct_llm: Optional[Callable[[str], Optional[str]]] = None,
+                 punct_min_chars: int = 150, punct_chunk_words: int = 60, punct_max_calls: int = 400):
+        self.punct_llm = punct_llm                # puts the lost punctuation (utils/punct_ut.py), None = off
+        self.punct_min_chars = punct_min_chars
+        self.punct_chunk_words = punct_chunk_words
+        self.punct_max_calls = punct_max_calls
         self.topic_min_hits = topic_min_hits      # a topic is in use with at least so many distinct terms found in the text
         self.topic_rel = topic_rel                # ... and not less than this share of the hits of the leading topic
         self.fix_sentences = fix_sentences        # a capital letter after . ! ? (and ...)
@@ -598,7 +603,14 @@ def fix_sentence_case(text: str, prev_ended: bool, ellipsis_ok: bool = True) -> 
 
 
 def _finish(texts: List[str], segs: Sequence[Tuple[str, float]], rep: Dict[str, Any], p: "Params") -> List[str]:
-    """Spaces before a hyphen and capitals after the end of a sentence, after the replacements."""
+    """Lost punctuation, spaces before a hyphen and capitals after the end of a sentence, after the replacements."""
+    if p.punct_llm is not None:
+        try:
+            from utils.punct_ut import punct_fix
+            texts = punct_fix(list(texts), [t for _s, t in segs], p.punct_llm, p.punct_min_chars, p.punct_chunk_words,
+                              p.punct_max_calls, rep)
+        except Exception as e:                    # the punctuation must never cost the correction
+            logger.warning(f"glossary: punctuation repair failed: {e}")
     res = []
     prev_ended = False
     for text, (_s, t0) in zip(texts, segs):

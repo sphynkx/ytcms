@@ -177,3 +177,17 @@ a capital letter everywhere. Adjectives (русский, московский) a
 
 What the glossary cannot do: choose another form of a word ("атланта" -> "атлантов"), fix words that are not in it
 (Петербург), and change punctuation (only the capital after a sentence end is put).
+
+## Lost punctuation
+
+The recognizer sometimes loses the punctuation for minutes (a "dry" stretch goes on without any comma or point). The correction
+finds the stretches: lines of cues in a row with not a single `, . ! ? : ; …` and at least `YTCMS_PUNCT_MIN_CHARS` (150) characters. The text
+is sent to the same local model as the glossary check (`YTCMS_GLOSSARY_LLM_URL`) in pieces of `YTCMS_PUNCT_CHUNK_WORDS` (60) words with the order
+to change nothing but the marks. The answer is accepted ONLY when its words are exactly the same, in the same order, as the
+original ones; otherwise the piece stays as it was (the report shows how many answers were refused). Only `, . ! ? : ; …` are inserted; the
+timing, the cue structure and the words are never touched, the capitals after the new points are put by the rule of the sentence start.
+
+Cost: a piece takes the model about as long as it takes to write it (a 3B model on a CPU: some seconds to a quarter of a minute); the stretches
+are few, so a lecture needs minutes, not hours. At most `YTCMS_PUNCT_MAX_CALLS` (400) pieces per job; the Stop button works between the
+pieces. `YTCMS_GLOSSARY_FIX_PUNCT=false` switches it off; with no model (`YTCMS_GLOSSARY_LLM_URL` empty or the server is down) it does nothing.
+A 3B model puts points and question marks well, the commas of complex sentences worse: read the result of the first stretches.

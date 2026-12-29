@@ -439,3 +439,39 @@ def test_aliases_and_keep_words(tmp_path):
     # autosort keeps the lines with = and ~
     s, dups = G.tidy_text("б ~\nа = в, г\n")
     assert s.splitlines() == ["а = в, г", "б ~"] and not dups
+
+
+def test_lost_punctuation_is_put_without_changing_words(tmp_path):
+    d = tmp_path / "gl"
+    d.mkdir()
+    (d / "a.txt").write_text("Платон\n", encoding="utf-8")
+    g = G.load_glossary(str(d))
+    lines = ["итак что же такое анизотропия это свойство среды при котором", "скорость света зависит от направления вы",
+             "можете спросить почему так и это очень интересно для нас сегодня"]
+    vtt = "WEBVTT\n\n" + "".join(f"00:00:0{i}.000 --> 00:00:0{i + 1}.000\n{t}\n\n" for i, t in enumerate(lines))
+    good = ("Итак, что же такое анизотропия? Это свойство среды, при котором скорость света зависит от направления. "
+            "Вы можете спросить: почему так? И это очень интересно для нас сегодня.")
+    # only the words that the model returns in the same order are accepted
+
+    def llm_good(text):
+        return good if text.startswith("итак что") else text
+
+    out, rep = G.correct_vtt(vtt, g, params=G.Params(punct_llm=llm_good, punct_min_chars=80, punct_chunk_words=200))
+    assert rep["punct"]["marks"] >= 4 and rep["punct"]["rejected"] == 0
+    flat = " ".join(l for l in out.splitlines() if l and "-->" not in l and l != "WEBVTT")
+    assert "анизотропия?" in flat and "среды," in flat and "направления." in flat and "Вы можете" in flat
+    assert "00:00:01.000 --> 00:00:02.000" in out
+
+    # the model changed a word: nothing is accepted
+    out2, rep2 = G.correct_vtt(vtt, g, params=G.Params(punct_llm=lambda t: good.replace("анизотропия", "анизотропия2"),
+                                                       punct_min_chars=80, punct_chunk_words=200, fix_sentences=False))
+    assert rep2["punct"]["rejected"] >= 1 and rep2["punct"]["marks"] == 0
+    assert "итак что же такое анизотропия это" in out2
+    # no answer / an exception of the model: the correction goes on
+    out3, _ = G.correct_vtt(vtt, g, params=G.Params(punct_llm=lambda t: None, punct_min_chars=80, fix_sentences=False))
+    assert "анизотропия это" in out3
+    # text that has punctuation already is not sent to the model
+    calls = []
+    G.correct_vtt("WEBVTT\n\n00:00:01.000 --> 00:00:02.000\nУже, есть. Знаки тут и там, и ещё слова чтобы было длинно много много слов.\n",
+                  g, params=G.Params(punct_llm=lambda t: calls.append(t), punct_min_chars=40))
+    assert not calls

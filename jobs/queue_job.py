@@ -16,6 +16,7 @@ from utils.diarize_ut import label_vtt_text, Turn
 from utils.normalize_ut import normalize_vtt, Params as NormParams
 from utils.audio_ut import WavFile
 from utils.glossary_ut import Params as GlosParams, correct_vtt, llm_check_factory, load_glossary
+from utils.punct_ut import punct_llm_factory
 from utils.claim_ut import JobStopped, read_claim, superseded, write_claim, claim_rel
 
 from utils.ytstorage_client import download_to_file, mkdirs, upload_bytes
@@ -556,14 +557,23 @@ class JobQueue:
             def llm(before, after, term, _inner=inner):
                 self._check_cancel(job_id)
                 return _inner(before, after, term)
-        prm = GlosParams(score_active=settings.glossary_score, score_other=settings.glossary_score_other,
+        punct = None
+        if settings.glossary_llm_url and settings.glossary_fix_punct and opts.get("glossary_llm", True):
+            pin = punct_llm_factory(settings.glossary_llm_url, settings.glossary_llm_model, settings.punct_timeout)
+
+            def punct(text, _inner=pin):
+                self._check_cancel(job_id)
+                return _inner(text)
+        prm = GlosParams(punct_llm=punct, punct_min_chars=settings.punct_min_chars,
+                         punct_chunk_words=settings.punct_chunk_words, punct_max_calls=settings.punct_max_calls,
+                         score_active=settings.glossary_score, score_other=settings.glossary_score_other,
                          llm_sure=settings.glossary_llm_sure, fix_case=settings.glossary_fix_case,
                          fix_spaces=settings.glossary_fix_spaces,
                          fix_sentences=settings.glossary_fix_sentences, fix_ellipsis=settings.glossary_fix_ellipsis,
                          topic_min_hits=settings.glossary_topic_min_hits, topic_rel=settings.glossary_topic_rel)
         new_text, rep = correct_vtt(vtt_text, g, opts.get("glossary_title") or "", prm, llm)
         logger.info(f"job_id={job_id}: glossary: {rep['changes_total']} replacements, {rep.get('case_fixes', 0)} letter case, "
-                    f"{rep.get('space_fixes', 0)} spaces, {rep.get('sentence_fixes', 0)} sentence starts, topics in use {rep['active_topics']} (hits {rep.get('topic_hits')}), "
+                    f"{rep.get('space_fixes', 0)} spaces, {rep.get('sentence_fixes', 0)} sentence starts, punctuation {rep.get('punct')}, topics in use {rep['active_topics']} (hits {rep.get('topic_hits')}), "
                     f"rejected by the model {rep['rejected_by_model']}")
         return new_text, rep
 
