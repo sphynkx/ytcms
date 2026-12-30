@@ -566,3 +566,11 @@ def test_real_word_needs_the_model(tmp_path):
     out, _ = G.correct_text_segments(segs, g, "", G.Params(use_dict=True), lambda b, a, t: False)
     assert "стоят" in out[1]
     assert "статья статья" in out[1]                    # the alias works at once
+
+
+def test_alias_may_contain_a_right_word_and_keeps_the_ending(tmp_path):
+    g = _gl(tmp_path, "додекаэдр\nромбододекаэдр = ромбо-додекаэдр, ромба декайдер\nметрика\nвращение\nпространство-время\n")
+    segs = [("метрика вращение метрика вращение пространство-время", 0.0),
+            ("это ромбо-додекаэдр и у ромба декайдера грани, простой додекаэдр", 1.0)]
+    out, _ = G.correct_text_segments(segs, g, "", G.Params())
+    assert out[1] == "это ромбододекаэдр и у ромбододекаэдра грани, простой додекаэдр"

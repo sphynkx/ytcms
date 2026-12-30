@@ -590,7 +590,15 @@ def _exact_terms(g: "Glossary", words: Sequence[str]) -> List["Term"]:
 
 def _alias_text(words: Sequence[str], term: "Term") -> Optional[str]:
     """The term written for a mishearing that the glossary names: the heard ending is kept when the words match one to one."""
-    if term.fixed or len(words) != term.n:
+    if term.fixed:
+        new = term.text
+    elif len(words) > term.n:                      # "ромба декайдера" for "ромбододекаэдр": the last heard ending is kept
+        he = split_ending(words[-1])[1]
+        last = term.tokens[-1]
+        new = term.text
+        if he and ending_ok(last, he):
+            new = term.text[:len(term.text) - len(last)] + split_ending(last)[0] + he
+    elif len(words) != term.n:
         new = term.text
     else:
         pieces = []
@@ -777,8 +785,10 @@ def correct_text_segments(segs: Sequence[Tuple[str, float]], g: Glossary, title:
         if g.alias:
             used_a: set = set()
             for i, k in sorted(wins, key=lambda w: -w[1]):
-                if any(j in used_a or j in cover_active for j in range(i, i + k)):
+                if any(j in used_a for j in range(i, i + k)):
                     continue
+                if (k == 1 or all(j in cover_active for j in range(i, i + k))) and any(j in cover_active for j in range(i, i + k)):
+                    continue          # a longer named mishearing may contain a right word ("ромбо-додекаэдр")
                 words = [toks[j][2] for j in range(i, i + k)]
                 terms = [t for t in g.alias.get(tuple(stem_of(w) for w in words), ()) if t.topic in active]
                 if not terms:
