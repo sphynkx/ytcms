@@ -574,3 +574,37 @@ def test_alias_may_contain_a_right_word_and_keeps_the_ending(tmp_path):
             ("это ромбо-додекаэдр и у ромба декайдера грани, простой додекаэдр", 1.0)]
     out, _ = G.correct_text_segments(segs, g, "", G.Params())
     assert out[1] == "это ромбододекаэдр и у ромбододекаэдра грани, простой додекаэдр"
+
+
+def test_delivery_waits_for_the_storage(monkeypatch):
+    grpc = pytest.importorskip("grpc")
+    from jobs import queue_job as Q
+
+    class Down(grpc.RpcError):
+        def code(self):
+            return grpc.StatusCode.UNAVAILABLE
+
+    w = Q.JobQueue.__new__(Q.JobQueue)
+    monkeypatch.setattr(w, "_check_cancel", lambda job_id: None, raising=False)
+    monkeypatch.setattr(Q.time, "sleep", lambda s: None)
+    t = [0.0]
+    monkeypatch.setattr(Q.time, "time", lambda: (t.__setitem__(0, t[0] + 10.0), t[0])[1])
+    monkeypatch.setattr(Q.settings, "deliver_retry_sec", 3600, raising=False)
+    calls = []
+
+    def fn():
+        calls.append(1)
+        if len(calls) < 4:
+            raise Down()
+        return "ok"
+
+    assert w._retry_storage("j", "x", fn) == "ok" and len(calls) == 4
+    monkeypatch.setattr(Q.settings, "deliver_retry_sec", 0, raising=False)
+    calls.clear()
+    with pytest.raises(Down):
+        w._retry_storage("j", "x", fn)
+    def bad():
+        raise ValueError("x")
+    monkeypatch.setattr(Q.settings, "deliver_retry_sec", 3600, raising=False)
+    with pytest.raises(ValueError):
+        w._retry_storage("j", "x", bad)

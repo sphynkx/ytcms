@@ -146,6 +146,8 @@ class Settings:
         # a heard word that is no Russian word is replaced without the model (needs pymorphy3, see utils/dict_ut.py)
         self.glossary_dict = _parse_bool(os.getenv("YTCMS_GLOSSARY_DICT", "true"), True)
         self.glossary_dict_score = min(0.99, max(0.6, float(os.getenv("YTCMS_GLOSSARY_DICT_SCORE", "0.84"))))
+        # the storage of the engine is unreachable when the result is ready: wait for it this long (seconds), the result is kept
+        self.deliver_retry_sec = max(0, int(os.getenv("YTCMS_DELIVER_RETRY_SEC", "43200")))
         self.glossary_real_score = min(1.0, max(0.8, float(os.getenv("YTCMS_GLOSSARY_REAL_SCORE", "0.95"))))
         self.glossary_llm_timeout = max(2.0, float(os.getenv("YTCMS_GLOSSARY_LLM_TIMEOUT", "20")))
 

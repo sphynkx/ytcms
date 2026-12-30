@@ -8,6 +8,8 @@ import tempfile
 import subprocess
 from typing import Any, Dict, List, Optional, Tuple
 
+import grpc
+
 from config import get_settings
 from jobs.storage import storage
 from provider.faster_whisper_prv import get_provider
@@ -177,6 +179,37 @@ class JobQueue:
         if storage.is_cancel_requested(job_id):
             raise JobStopped("canceled")
 
+    def _retry_storage(self, job_id: str, what: str, fn):
+        """
+        The storage of the engine is unreachable (the server is off, the network is down): the result of a long job
+        (an hour of diarization) must not be thrown away. Wait and try again for YTCMS_DELIVER_RETRY_SEC; a cancel request
+        stops the waiting. Any other error is raised at once.
+        """
+        limit = float(getattr(settings, "deliver_retry_sec", 0) or 0)
+        deadline = time.time() + limit
+        delay = 20.0
+        while True:
+            try:
+                return fn()
+            except JobStopped:
+                raise
+            except Exception as e:
+                code = e.code() if isinstance(e, grpc.RpcError) and hasattr(e, "code") else None
+                unreachable = code in (grpc.StatusCode.UNAVAILABLE, grpc.StatusCode.DEADLINE_EXCEEDED) \
+                    or isinstance(e, (ConnectionError, TimeoutError))
+                if not unreachable or time.time() + delay > deadline:
+                    raise
+                logger.warning(f"job_id={job_id}: storage unreachable ({what}), the result is kept, next try in {int(delay)}s "
+                               f"(gives up in {int(deadline - time.time())}s)")
+                end = time.time() + delay
+                while time.time() < end:
+                    self._check_cancel(job_id)
+                    time.sleep(min(5.0, max(0.1, end - time.time())))
+                delay = min(delay * 2, 300.0)
+
+    def _up(self, job_id: str, **kw) -> None:
+        self._retry_storage(job_id, "upload " + str(kw.get("rel_path") or ""), lambda: upload_bytes(**kw))
+
     def _check_claim(self, job_id: str, *, address: str, tls: bool, token: str, captions_dir: str, created_at: float) -> None:
         """Another server took the same video after this job was submitted: stop, write nothing."""
         if not settings.claim_guard:
@@ -288,7 +321,7 @@ class JobQueue:
                                   captions_dir=captions_dir, created_at=created_at)
                 if backup_rel and backup_rel != label_in:
                     # the version before the run (the user's text) is kept every time
-                    upload_bytes(address=out_address, tls=out_tls, token=out_token,
+                    self._up(job_id, address=out_address, tls=out_tls, token=out_token,
                                  rel_path=backup_rel, payload=old_raw, overwrite=True)
                     logger.info(f"job_id={job_id}: backup written to {backup_rel}")
                 storage.update_status(job_id, percent=20)
@@ -310,7 +343,7 @@ class JobQueue:
                     self._check_claim(job_id, address=out_address, tls=out_tls, token=out_token,
                                       captions_dir=captions_dir, created_at=created_at)
                     # the backup of the version BEFORE normalization is written every time: it is the user's text
-                    upload_bytes(address=out_address, tls=out_tls, token=out_token,
+                    self._up(job_id, address=out_address, tls=out_tls, token=out_token,
                                  rel_path=backup_rel, payload=old_raw, overwrite=True)
                     logger.info(f"job_id={job_id}: backup written to {backup_rel}")
                 storage.update_status(job_id, percent=20)
@@ -384,7 +417,7 @@ class JobQueue:
                         )
                         logger.info(f"job_id={job_id}: backup {backup_rel} already exists, kept")
                     except Exception:
-                        upload_bytes(address=out_address, tls=out_tls, token=out_token,
+                        self._up(job_id, address=out_address, tls=out_tls, token=out_token,
                                      rel_path=backup_rel, payload=old_raw, overwrite=False)
                         logger.info(f"job_id={job_id}: backup written to {backup_rel}")
 
@@ -470,10 +503,11 @@ class JobQueue:
             # 4) write artifacts to ytstorage (fixed paths)
             # the last chance to stop: nothing is written for a canceled / superseded job
             self._check_cancel(job_id)
-            self._check_claim(job_id, address=out_address, tls=out_tls, token=out_token,
-                              captions_dir=captions_dir, created_at=created_at)
-            mkdirs(address=out_address, tls=out_tls, token=out_token, rel_dir=_norm_rel(os.path.dirname(vtt_rel_path)) or out_base_rel_dir, exist_ok=True)
-            upload_bytes(address=out_address, tls=out_tls, token=out_token, rel_path=vtt_rel_path, payload=vtt_payload.encode("utf-8"), overwrite=True)
+            self._retry_storage(job_id, "claim check", lambda: self._check_claim(
+                job_id, address=out_address, tls=out_tls, token=out_token, captions_dir=captions_dir, created_at=created_at))
+            self._retry_storage(job_id, "mkdirs", lambda: mkdirs(address=out_address, tls=out_tls, token=out_token,
+                                rel_dir=_norm_rel(os.path.dirname(vtt_rel_path)) or out_base_rel_dir, exist_ok=True))
+            self._up(job_id, address=out_address, tls=out_tls, token=out_token, rel_path=vtt_rel_path, payload=vtt_payload.encode("utf-8"), overwrite=True)
 
             meta_obj = {
                 "video_id": video_id,
@@ -503,7 +537,7 @@ class JobQueue:
                                                class_prefix=settings.diarize_class_prefix,
                                                model=spec.id if spec else (opts.get("diarize_model") or ""),
                                                threshold=opts.get("threshold") or (spec.threshold if spec else settings.diarize_threshold))
-            upload_bytes(address=out_address, tls=out_tls, token=out_token, rel_path=meta_rel_path, payload=json.dumps(meta_obj).encode("utf-8"), overwrite=True)
+            self._up(job_id, address=out_address, tls=out_tls, token=out_token, rel_path=meta_rel_path, payload=json.dumps(meta_obj).encode("utf-8"), overwrite=True)
 
             storage.update_status(
                 job_id,
