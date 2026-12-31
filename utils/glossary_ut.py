@@ -891,6 +891,10 @@ def correct_text_segments(segs: Sequence[Tuple[str, float]], g: Glossary, title:
                         if min(difflib.SequenceMatcher(None, phon(stem_of(w)), phon(ts)).ratio()
                                for w, ts in zip(words, term.stems)) < 0.6:
                             continue
+                        # a short word ("по", "на") is not a heard form of a long word of the term ("Больш", "Унас")
+                        if any(len(w) <= 3 and len(ts) - len(w) > 1 and not same_word(w, tk)
+                               for w, ts, tk in zip(words, term.stems, term.tokens)):
+                            continue
                     cands.append((sc, i, k, term))
         cands.sort(key=lambda c: (-(c[0] + (0.02 if c[3].topic in active else 0.0) + (0.03 if lead and c[3].topic == lead else 0.0)), c[1]))   # a topic in use wins a tie, the leading one wins more
         taken = set()

@@ -669,3 +669,10 @@ def test_alias_does_not_touch_a_real_word_in_another_form(tmp_path):
     segs = [("метрика вращение метрика вращение пространство-время", 0.0), ("на стадии работы, стадя и стадии рядом", 1.0)]
     out, _ = G.correct_text_segments(segs, g, "", G.Params(use_dict=True))
     assert out[1] == "на стадии работы, статья и статья"
+
+
+def test_short_word_is_not_a_heard_form_of_a_long_word(tmp_path):
+    g = _gl(tmp_path, "Большая Пирамида\nПирамида Унаса\nМетрика\nВращение\nПоляризация\n")
+    segs = [("Метрика вращение поляризация", 0.0), ("Мы ходим по пирамидам и смотрим пирамиды на Гизе", 1.0)]
+    out, rep = G.correct_text_segments(segs, g, "", G.Params(), lambda b, a, t: True)
+    assert out[1] == "Мы ходим по пирамидам и смотрим пирамиды на Гизе" and rep["changes_total"] == 0
