@@ -242,6 +242,8 @@ more hits in the text than every other topic in use, it is the **leading topic**
 ангуры-ватт => ангкор-ватх
 ```
 
+A `$` at the end of the left part means the whole word (`кабреро$ => кабрера` does not touch "Кабрерой"). The right part is
+written as it should appear (`камни иги => камни Ики`, `эль-тора$ => Эль-Торо`).
 The left part is looked for from the beginning of a word (a part of a word, in any ending), the letter case of the text
 is kept, at least 3 letters. The replacement is made **first**, so the glossary sees the new word and can go on
 (add the right word as an ordinary term, then it is also protected from the fuzzy search). The same `=>` lines may stand

@@ -676,3 +676,9 @@ def test_short_word_is_not_a_heard_form_of_a_long_word(tmp_path):
     segs = [("Метрика вращение поляризация", 0.0), ("Мы ходим по пирамидам и смотрим пирамиды на Гизе", 1.0)]
     out, rep = G.correct_text_segments(segs, g, "", G.Params(), lambda b, a, t: True)
     assert out[1] == "Мы ходим по пирамидам и смотрим пирамиды на Гизе" and rep["changes_total"] == 0
+
+
+def test_rule_with_a_capital_and_the_whole_word_mark(tmp_path):
+    g = _gl(tmp_path, "Кабрера\n", "камни иги => камни Ики\nкабреро$ => кабрера\nэль-тора$ => Эль-Торо\n")
+    out, _ = G.correct_text_segments([("камни Иги, Кабреро и Кабрерой, в Эль-Тора", 0.0)], g, "", G.Params())
+    assert out[0] == "камни Ики, Кабрера и Кабрерой, в Эль-Торо"

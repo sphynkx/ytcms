@@ -234,12 +234,15 @@ def parse_rule(a: str, b: str) -> Optional[Tuple[str, str]]:
     """
     a = re.sub(r"\s+", " ", a.strip())
     b = re.sub(r"\s+", " ", b.strip())
+    whole = a.endswith("$")                    # "кабреро$": the whole word only, not the beginning of "Кабрерой"
+    if whole:
+        a = a[:-1].rstrip()
     ok = lambda x: all(_WORD.fullmatch(w) for w in re.split(r"[ \-]+", x) if w)
     if len(_WORD.findall(a)) == 0 or len("".join(_WORD.findall(a))) < 3 or a.lower() == b.lower():
         return None
     if not ok(a) or (b and not ok(b)) or a[:1] in " -" or a[-1:] in " -":
         return None
-    return a.lower(), b.lower()
+    return a.lower() + ("$" if whole else ""), b      # the right part as it is written: "камни Ики"
 
 
 def load_subst(path: str) -> List[Tuple[str, str]]:
@@ -282,7 +285,8 @@ def apply_subst(text: str, rules: Sequence[Tuple[str, str]]) -> Tuple[str, List[
         w = m.group(0)
         new = w
         for a, b in single:
-            new = re.sub(re.escape(a), lambda mm, b=b: _case_like(mm.group(0), b), new, flags=re.IGNORECASE)
+            pat = re.escape(a[:-1]) + r"\Z" if a.endswith("$") else re.escape(a)
+            new = re.sub(pat, lambda mm, b=b: _case_like(mm.group(0), b), new, flags=re.IGNORECASE)
         if new != w:
             done.append((w, new))
         return new
@@ -290,7 +294,11 @@ def apply_subst(text: str, rules: Sequence[Tuple[str, str]]) -> Tuple[str, List[
     if single:
         text = _WORD.sub(one, text)
     for a, b in phrases:
+        end = a.endswith("$")
+        a = a[:-1] if end else a
         pat = r"(?<![^\W_])" + r"[\s]+".join(r"\s*-\s*".join(re.escape(x) for x in part.split("-")) for part in a.split(" "))
+        if end:
+            pat += r"(?![^\W_])"
 
         def rep(mm, b=b):
             new = _case_like(mm.group(0), b)
