@@ -859,6 +859,12 @@ def correct_text_segments(segs: Sequence[Tuple[str, float]], g: Glossary, title:
                 terms = lead_first([t for t in g.alias.get(tuple(stem_of(w) for w in words), ()) if t.topic in active])
                 if not terms:
                     continue
+                if p.use_dict and all(is_known(w) is True for w in words):
+                    # real words ("стадии") are taken only in the form the alias is written in ("стадя" is not "стадии")
+                    wl = [w.lower() for w in words]
+                    terms = [t for t in terms if any([x.lower() for x in _WORD.findall(al)] == wl for al in t.aliases)]
+                    if not terms:
+                        continue
                 new = _alias_text(words, terms[0])
                 used_a.update(range(i, i + k))
                 if new and new != text[toks[i][0]:toks[i + k - 1][1]]:
@@ -891,7 +897,8 @@ def correct_text_segments(segs: Sequence[Tuple[str, float]], g: Glossary, title:
         unknown: set = set()
         picks: List[Tuple[int, int, str, Term, float]] = []
         for sc, i, k, term in cands:
-            thr = p.score_active if term.topic in active else p.score_other
+            # with a leading topic the other topics in use need as much evidence as topics that are not in use
+            thr = p.score_active if (term.topic in active and (not lead or term.topic == lead or term.topic.startswith("_"))) else p.score_other
             if len(term.key) < 8:
                 thr += 0.05
             if sc < thr or any(j in taken for j in range(i, i + k)):

@@ -610,7 +610,7 @@ class JobQueue:
                          topic_min_hits=settings.glossary_topic_min_hits, topic_rel=settings.glossary_topic_rel)
         new_text, rep = correct_vtt(vtt_text, g, opts.get("glossary_title") or "", prm, llm)
         logger.info(f"job_id={job_id}: glossary: {rep['changes_total']} replacements, {rep.get('case_fixes', 0)} letter case, "
-                    f"{rep.get('space_fixes', 0)} spaces, {rep.get('sentence_fixes', 0)} sentence starts, punctuation {rep.get('punct')}, topics in use {rep['active_topics']} (hits {rep.get('topic_hits')}), "
+                    f"{rep.get('space_fixes', 0)} spaces, {rep.get('sentence_fixes', 0)} sentence starts, punctuation {rep.get('punct')}, topics in use {rep['active_topics']} (leading {rep.get('lead_topic')}) (hits {rep.get('topic_hits')}), "
                     f"rejected by the model {rep['rejected_by_model']}")
         return new_text, rep
 

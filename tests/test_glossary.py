@@ -654,3 +654,18 @@ def test_the_leading_topic_wins_an_alias_conflict(tmp_path):
     text = "Атлантида Акрополь Баальбек Саккара Дашур Карнак Меркурий Венера Марс там хиапс"
     out, rep = G.correct_text_segments([(text, 0.0)], g, "", G.Params())
     assert rep["lead_topic"] == "lecturer" and out[0].endswith("там Хеопс")
+
+
+def test_other_topic_needs_more_evidence_next_to_a_leader(tmp_path):
+    g = _two(tmp_path, LEAD_WORDS, "Пирамида Унаса\nМеркурий\nВенера\nЮпитер\n")
+    seg = "Атлантида Акрополь Баальбек Саккара Дашур Карнак пирамиды на Гизе"
+    out, rep = G.correct_text_segments([(seg, 0.0)], g, "", G.Params(), lambda b, a, t: True)
+    assert rep["lead_topic"] == "lecturer" and "Унас" not in out[0]
+
+
+def test_alias_does_not_touch_a_real_word_in_another_form(tmp_path):
+    pytest.importorskip("pymorphy3")
+    g = _gl(tmp_path, "статья ~ = стадя, стадии рядом\nметрика\nвращение\nпространство-время\n")
+    segs = [("метрика вращение метрика вращение пространство-время", 0.0), ("на стадии работы, стадя и стадии рядом", 1.0)]
+    out, _ = G.correct_text_segments(segs, g, "", G.Params(use_dict=True))
+    assert out[1] == "на стадии работы, статья и статья"
