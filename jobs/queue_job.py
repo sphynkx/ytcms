@@ -602,6 +602,7 @@ class JobQueue:
                          punct_chunk_words=settings.punct_chunk_words, punct_max_calls=settings.punct_max_calls, punct_max_sentence=settings.punct_max_sentence,
                          use_dict=settings.glossary_dict, dict_score=settings.glossary_dict_score,
                          real_score=settings.glossary_real_score,
+                         lead_ratio=settings.glossary_lead_ratio,
                          score_active=settings.glossary_score, score_other=settings.glossary_score_other,
                          llm_sure=settings.glossary_llm_sure, fix_case=settings.glossary_fix_case,
                          fix_spaces=settings.glossary_fix_spaces,

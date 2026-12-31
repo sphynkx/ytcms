@@ -608,3 +608,49 @@ def test_delivery_waits_for_the_storage(monkeypatch):
     monkeypatch.setattr(Q.settings, "deliver_retry_sec", 3600, raising=False)
     with pytest.raises(ValueError):
         w._retry_storage("j", "x", bad)
+
+
+# ---- the leading topic, replacements of one topic, phrases in the replacements ----------------------------------------
+def _two(tmp_path, lead_text, other_text):
+    (tmp_path / "lecturer.txt").write_text(lead_text, encoding="utf-8")
+    (tmp_path / "other.txt").write_text(other_text, encoding="utf-8")
+    return G.load_glossary(str(tmp_path))
+
+
+LEAD_WORDS = "Атлантида\nАкрополь\nБаальбек\nСаккара\nДашур\nКарнак\n"
+
+
+def test_phrase_rule_with_a_hyphen_and_spaces(tmp_path):
+    g = _gl(tmp_path, "Ангкор-Ватх!\n", "с кастилии => скастили\nангуры-ватт => ангкор-ватх\n")
+    out, _ = G.correct_text_segments([("так 6000 лет С  Кастилии и Ангуры - Ватт", 0.0)], g, "", G.Params())
+    assert out[0].startswith("так 6000 лет Скастили и Ангкор-ватх") or "Скастили" in out[0]
+    assert "Ангкор-" in out[0]
+
+
+def test_topic_rule_is_used_only_while_the_topic_leads(tmp_path):
+    g = _two(tmp_path, LEAD_WORDS + "пасхе => пасхи\n", "Меркурий\nВенера\nЮпитер\nСатурн\nУран\nНептун\nПлутон\nЦерера\n")
+    text = "Атлантида Акрополь Баальбек Саккара Дашур Карнак на пасхе"
+    out, rep = G.correct_text_segments([(text, 0.0)], g, "", G.Params())
+    assert rep["lead_topic"] == "lecturer" and out[0].endswith("на пасхи")
+    # another topic is far ahead: the rule is not used
+    text2 = "Меркурий Венера Юпитер Сатурн Нептун Плутон Церера Атлантида Акрополь Баальбек на пасхе"
+    out2, rep2 = G.correct_text_segments([(text2, 0.0)], g, "", G.Params())
+    assert rep2["lead_topic"] != "lecturer" and out2[0].endswith("на пасхе")
+    # switched off
+    out3, rep3 = G.correct_text_segments([(text, 0.0)], g, "", G.Params(lead_ratio=0))
+    assert rep3["lead_topic"] is None and out3[0].endswith("на пасхе")
+
+
+def test_rule_lines_are_no_terms_and_survive_sorting(tmp_path):
+    g = _two(tmp_path, "Атлантида\nпасхе => пасхи\n", "Венера\n")
+    assert [t.text for t in g.terms if t.topic == "lecturer"] == ["Атлантида"]
+    assert g.topic_subst["lecturer"] == [("пасхе", "пасхи")]
+    new, _d = G.tidy_text("Б\nпасхе => пасхи\nА\n")
+    assert "пасхе => пасхи" in new
+
+
+def test_the_leading_topic_wins_an_alias_conflict(tmp_path):
+    g = _two(tmp_path, LEAD_WORDS + "Хеопс = хиапс\n", "Хефрен = хиапс\nМеркурий\nВенера\nМарс\n")
+    text = "Атлантида Акрополь Баальбек Саккара Дашур Карнак Меркурий Венера Марс там хиапс"
+    out, rep = G.correct_text_segments([(text, 0.0)], g, "", G.Params())
+    assert rep["lead_topic"] == "lecturer" and out[0].endswith("там Хеопс")

@@ -226,6 +226,29 @@ so the terms of the glossary are written in the one right spelling only and need
 
 A mishearing named after `=` must be written the way the text looks AFTER the rules (`не эвклидова`, not `не Евклидова`).
 
+## The leading topic and the rules of one topic
+
+A lecturer usually keeps to a few subjects. When one topic in use has at least `YTCMS_GLOSSARY_LEAD_RATIO` (2.0) times
+more hits in the text than every other topic in use, it is the **leading topic** (shown in the report as `lead_topic`):
+
+* its entries win a conflict with the other topics (the same mishearing named in two files, the same sound of two terms);
+* its own lines of the form `heard => written` are applied. Such a line lives in the topic file, so it is used only
+  while this topic leads, unlike `_replace.map`, which works in every text:
+
+```
+пасхе => пасхи                  # a lecturer who speaks about the island only, never about the holiday
+с кастилии => скастили          # a phrase of several words is allowed; spaces and hyphens in the text do not matter
+ангуры-ватт => ангкор-ватх
+```
+
+The left part is looked for from the beginning of a word (a part of a word, in any ending), the letter case of the text
+is kept, at least 3 letters. The replacement is made **first**, so the glossary sees the new word and can go on
+(add the right word as an ordinary term, then it is also protected from the fuzzy search). The same `=>` lines may stand
+in `_replace.map` (for every text); phrases with spaces and hyphens work there too.
+
+`YTCMS_GLOSSARY_LEAD_RATIO=0` switches the leading topic off. The comment after `#` is for people only: the service
+never reads it (so `Шумер # state` and `шумер # nation` are one and the same term for it).
+
 ## Several things to keep in mind when writing the glossary
 
 - One word, one form: `статья ~ = стадя` covers all forms (the heard `стаде`, `стади`, `стадях` have the same stem; the heard ending is kept).

@@ -127,6 +127,7 @@ class Glossary:
         self.by_n: Dict[int, Dict[str, List[int]]] = defaultdict(lambda: defaultdict(list))
         self.alias: Dict[Tuple[str, ...], List[Term]] = defaultdict(list)
         self.subst: List[Tuple[str, str]] = []            # "_replace.map": (part of a word, its replacement)
+        self.topic_subst: Dict[str, List[Tuple[str, str]]] = {}   # "a => b" lines of a topic file: used while the topic leads
         for i, t in enumerate(terms):
             self.exact[tuple(t.stems)].append(t)
             for a in t.aliases:
@@ -226,6 +227,21 @@ def tidy_dir(path: str, settle_sec: float = 10.0) -> List[str]:
 SUBST_FILE = "_replace.map"
 
 
+def parse_rule(a: str, b: str) -> Optional[Tuple[str, str]]:
+    """
+    A rule "a => b": a part of a word ("евклид => эвклид") or a phrase of several words / with a hyphen
+    ("с кастилии => скастили", "ангуры-ватт => ангкор-ватх"). At least 3 letters on the left. None = not a rule.
+    """
+    a = re.sub(r"\s+", " ", a.strip())
+    b = re.sub(r"\s+", " ", b.strip())
+    ok = lambda x: all(_WORD.fullmatch(w) for w in re.split(r"[ \-]+", x) if w)
+    if len(_WORD.findall(a)) == 0 or len("".join(_WORD.findall(a))) < 3 or a.lower() == b.lower():
+        return None
+    if not ok(a) or (b and not ok(b)) or a[:1] in " -" or a[-1:] in " -":
+        return None
+    return a.lower(), b.lower()
+
+
 def load_subst(path: str) -> List[Tuple[str, str]]:
     """Rules of "_replace.map": a line "евклид => эвклид" (a part of a word, in any letter case), "#" starts a comment."""
     rules: List[Tuple[str, str]] = []
@@ -238,33 +254,50 @@ def load_subst(path: str) -> List[Tuple[str, str]]:
         line = re.split(r"\s#", line.strip(), maxsplit=1)[0].strip()
         if not line or line.startswith("#") or "=>" not in line:
             continue
-        a, b = (x.strip() for x in line.split("=>", 1))
-        if len(a) >= 3 and a.lower() != b.lower() and _WORD.fullmatch(a.replace(" ", "")) and (not b or _WORD.fullmatch(b)):
-            rules.append((a.lower(), b.lower()))
+        a, b = line.split("=>", 1)
+        r = parse_rule(a, b)
+        if r:
+            rules.append(r)
     return rules
 
 
+def _case_like(x: str, b: str) -> str:
+    if len(x) > 1 and x.isupper():
+        return b.upper()
+    return b[:1].upper() + b[1:] if x[:1].isupper() else b
+
+
 def apply_subst(text: str, rules: Sequence[Tuple[str, str]]) -> Tuple[str, List[Tuple[str, str]]]:
-    """The parts of words replaced by the rules, the letter case of the word is kept ("Евклида" -> "Эвклида")."""
+    """
+    The parts of words (and the phrases) replaced by the rules, the letter case is kept ("Евклида" -> "Эвклида").
+    A phrase is looked for from the beginning of a word, whatever the spaces between the words are.
+    """
     if not rules:
         return text, []
     done: List[Tuple[str, str]] = []
+    single = [r for r in rules if " " not in r[0] and "-" not in r[0]]
+    phrases = [r for r in rules if r not in single]
 
     def one(m):
         w = m.group(0)
         new = w
-        for a, b in rules:
-            def rep(mm, b=b):
-                x = mm.group(0)
-                if len(x) > 1 and x.isupper():
-                    return b.upper()
-                return b[:1].upper() + b[1:] if x[:1].isupper() else b
-            new = re.sub(re.escape(a), rep, new, flags=re.IGNORECASE)
+        for a, b in single:
+            new = re.sub(re.escape(a), lambda mm, b=b: _case_like(mm.group(0), b), new, flags=re.IGNORECASE)
         if new != w:
             done.append((w, new))
         return new
 
-    return _WORD.sub(one, text), done
+    if single:
+        text = _WORD.sub(one, text)
+    for a, b in phrases:
+        pat = r"(?<![^\W_])" + r"[\s]+".join(r"\s*-\s*".join(re.escape(x) for x in part.split("-")) for part in a.split(" "))
+
+        def rep(mm, b=b):
+            new = _case_like(mm.group(0), b)
+            done.append((mm.group(0), new))
+            return new
+        text = re.sub(pat, rep, text, flags=re.IGNORECASE)
+    return text, done
 
 
 def load_glossary(path: str, autosort: bool = False) -> Glossary:
@@ -292,6 +325,7 @@ def load_glossary(path: str, autosort: bool = False) -> Glossary:
         sig = _sig()
     terms: List[Term] = []
     topics: List[str] = []
+    topic_subst: Dict[str, List[Tuple[str, str]]] = {}
     for n in names:
         topic = n[:-4]
         topics.append(topic)
@@ -304,6 +338,12 @@ def load_glossary(path: str, autosort: bool = False) -> Glossary:
         for line in lines:
             s = re.split(r"\s#", line.strip(), maxsplit=1)[0].strip()     # "Афина  # богиня": a note after " #"
             if not s or s.startswith("#"):
+                continue
+            if "=>" in s:                           # "пасхе => пасхи": a replacement used while this topic leads
+                a_, b_ = s.split("=>", 1)
+                r_ = parse_rule(a_, b_)
+                if r_:
+                    topic_subst.setdefault(topic, []).append(r_)
                 continue
             aliases: List[str] = []
             m = re.match(r"^(.*?)\s*=\s*(.*)$", s)
@@ -324,6 +364,7 @@ def load_glossary(path: str, autosort: bool = False) -> Glossary:
             terms.append(t)
     g = Glossary(terms, topics)
     g.subst = load_subst(path)
+    g.topic_subst = topic_subst
     _CACHE[path] = (sig, g)
     return g
 
@@ -459,7 +500,8 @@ class Params:
                  topic_min_hits: int = 3, topic_rel: float = 0.4, punct_llm: Optional[Callable[[str], Optional[str]]] = None,
                  punct_min_chars: int = 150, punct_chunk_words: int = 60, punct_max_calls: int = 400,
                  punct_max_sentence: int = 350, use_dict: bool = False, dict_score: float = 0.84,
-                 real_score: float = 0.95):
+                 real_score: float = 0.95, lead_ratio: float = 2.0):
+        self.lead_ratio = lead_ratio              # the leading topic: at least so many times more hits than any other topic in use (0 = no leader)
         self.real_score = real_score              # a heard word that is a real Russian word: replaced only above this score and with the model
         self.punct_max_sentence = punct_max_sentence
         self.use_dict = use_dict                  # a heard word that is no Russian word is replaced without the model
@@ -743,6 +785,30 @@ def correct_text_segments(segs: Sequence[Tuple[str, float]], g: Glossary, title:
     active |= {t for t in g.topics if t.startswith("_")}          # the inbox of the service: always in use
     rep["active_topics"] = sorted(active)
 
+    # the leading topic: far ahead of the others. Its entries win a conflict with the other topics, and its own
+    # "a => b" lines (replacements of this topic only) are applied
+    lead: Optional[str] = None
+    if p.lead_ratio and p.lead_ratio > 0:
+        score = sorted(((hits.get(t, 0) + title_hits.get(t, 0), t) for t in active if not t.startswith("_")), reverse=True)
+        if score and score[0][0] >= p.topic_min_hits and (len(score) == 1 or score[0][0] >= p.lead_ratio * score[1][0]):
+            lead = score[0][1]
+    rep["lead_topic"] = lead
+    rep["lead_subst_fixes"] = 0
+    if lead and getattr(g, "topic_subst", None) and g.topic_subst.get(lead):
+        segs2 = []
+        for s_, t_ in segs:
+            ns, done = apply_subst(s_, g.topic_subst[lead])
+            for o_, n_ in done:
+                rep["lead_subst_fixes"] += 1
+                if len(rep["changes"]) < p.max_report:
+                    rep["changes"].append({"t": round(float(t_), 2), "from": o_, "to": n_, "term": lead + ".txt",
+                                           "topic": lead, "score": 1.0, "kind": "subst", "model": None})
+            segs2.append((ns, t_))
+        segs = segs2
+
+    def lead_first(ts):
+        return sorted(ts, key=lambda t: t.topic != lead) if lead else list(ts)
+
     llm_calls = 0
     memo: Dict[Tuple[int, str], List[Tuple[float, Term]]] = {}
     out: List[str] = []
@@ -767,7 +833,7 @@ def correct_text_segments(segs: Sequence[Tuple[str, float]], g: Glossary, title:
                 if any(j in used for j in range(i, i + k)):
                     continue
                 words = [toks[j][2] for j in range(i, i + k)]
-                terms = [t for t in _exact_terms(g, words) if t.topic in active and t.n == k]
+                terms = lead_first([t for t in _exact_terms(g, words) if t.topic in active and t.n == k])
                 if not terms:
                     continue
                 used.update(range(i, i + k))
@@ -790,7 +856,7 @@ def correct_text_segments(segs: Sequence[Tuple[str, float]], g: Glossary, title:
                 if (k == 1 or all(j in cover_active for j in range(i, i + k))) and any(j in cover_active for j in range(i, i + k)):
                     continue          # a longer named mishearing may contain a right word ("ромбо-додекаэдр")
                 words = [toks[j][2] for j in range(i, i + k)]
-                terms = [t for t in g.alias.get(tuple(stem_of(w) for w in words), ()) if t.topic in active]
+                terms = lead_first([t for t in g.alias.get(tuple(stem_of(w) for w in words), ()) if t.topic in active])
                 if not terms:
                     continue
                 new = _alias_text(words, terms[0])
@@ -820,7 +886,7 @@ def correct_text_segments(segs: Sequence[Tuple[str, float]], g: Glossary, title:
                                for w, ts in zip(words, term.stems)) < 0.6:
                             continue
                     cands.append((sc, i, k, term))
-        cands.sort(key=lambda c: (-(c[0] + (0.02 if c[3].topic in active else 0.0)), c[1]))   # a topic in use wins a tie
+        cands.sort(key=lambda c: (-(c[0] + (0.02 if c[3].topic in active else 0.0) + (0.03 if lead and c[3].topic == lead else 0.0)), c[1]))   # a topic in use wins a tie, the leading one wins more
         taken = set()
         unknown: set = set()
         picks: List[Tuple[int, int, str, Term, float]] = []
