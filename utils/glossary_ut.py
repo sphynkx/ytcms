@@ -285,7 +285,7 @@ def apply_subst(text: str, rules: Sequence[Tuple[str, str]]) -> Tuple[str, List[
         w = m.group(0)
         new = w
         for a, b in single:
-            pat = re.escape(a[:-1]) + r"\Z" if a.endswith("$") else re.escape(a)
+            pat = r"\A" + re.escape(a[:-1]) + r"\Z" if a.endswith("$") else re.escape(a)   # "$": the whole word
             new = re.sub(pat, lambda mm, b=b: _case_like(mm.group(0), b), new, flags=re.IGNORECASE)
         if new != w:
             done.append((w, new))

@@ -682,3 +682,9 @@ def test_rule_with_a_capital_and_the_whole_word_mark(tmp_path):
     g = _gl(tmp_path, "Кабрера\n", "камни иги => камни Ики\nкабреро$ => кабрера\nэль-тора$ => Эль-Торо\n")
     out, _ = G.correct_text_segments([("камни Иги, Кабреро и Кабрерой, в Эль-Тора", 0.0)], g, "", G.Params())
     assert out[0] == "камни Ики, Кабрера и Кабрерой, в Эль-Торо"
+
+
+def test_whole_word_mark_does_not_touch_the_end_of_a_longer_word(tmp_path):
+    g = _gl(tmp_path, "Кабрера\n", "веха$ => веха-яхве\nантамба$ => Ольянтайтамбо\n")
+    out, _ = G.correct_text_segments([("веха, Антамба и Тантамба", 0.0)], g, "", G.Params())
+    assert out[0] == "веха-яхве, Ольянтайтамбо и Тантамба"
